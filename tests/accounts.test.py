@@ -110,6 +110,14 @@ class Accounts(unittest.TestCase):
         with self.assertRaises(plan.reviewers.ReviewerError):
             plan.reviewers.opencode_result("\n".join(map(json.dumps, events)))
 
+    def test_payer_notice_uses_the_sponsor_and_handles_a_missing_login(self):
+        issue = dict(task(note(22, "/sheriff sponsor", author="sam-dev")), author="alex")
+        binding = accounts.resolve(issue)
+        self.assertEqual(accounts.payer_notice(issue, binding), "AI usage goes to `@sam-dev`.")
+        for login in ("", "evil` @someone", None):
+            issue["comments"][0]["author"] = login
+            self.assertEqual(accounts.payer_notice(issue, binding), "Using a personal AI account.")
+
     def test_plan_reservation_to_artifact_binds_author_and_prevents_replay(self):
         issue = dict(task(), author="alex", author_bot=False)
         accounts.policy.return_value = {"11": dict(POLICY["11"], models={"plan": "claude:planner"})}
@@ -122,6 +130,8 @@ class Accounts(unittest.TestCase):
             self.assertEqual(plan.main(["reserve", "--issue", "7", "--event", "opened"]), 0)
             request = output.call_args.kwargs["request"]
             self.assertEqual(json.loads(request)["account"]["payer"], 11)
+            self.assertIn("AI usage goes to `@alex`.", post.call_args.args[1])
+            self.assertNotIn("Personal account 11", post.call_args.args[1])
             issue["comments"].append(note(None, post.call_args.args[1], 10, bot=True, author="gate[bot]"))
             call.return_value = {"provider": "claude", "model": "fixture", "usage": {},
                                  "text": "\n".join("## " + section + "\nP2" for section in plan.SECTIONS)}
@@ -159,7 +169,7 @@ class Accounts(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(review.accounts, "STATE", pathlib.Path(folder)), \
                 mock.patch.dict(os.environ, {"GH_ACTOR_LOGIN": "gate[bot]"}), mock.patch.object(review, "gh_json", side_effect=api), \
                 mock.patch.object(review.accounts, "policy", return_value=POLICY), mock.patch.object(review, "output") as output, \
-                mock.patch.object(review.planner, "read_issue", return_value=task(note(22, "/sheriff accept"))), \
+                mock.patch.object(review.planner, "read_issue", return_value=task(note(22, "/sheriff accept", author="sam"))), \
                 mock.patch.object(review, "history", return_value={"first": 0, "final": 0, "unlocks": 0, "edited": False}), \
                 mock.patch.object(review, "run", return_value="M\tscript.py"), mock.patch.object(review.accounts, "credential", return_value="fixture"), \
                 mock.patch.object(review.reviewers, "run") as call:
@@ -170,6 +180,8 @@ class Accounts(unittest.TestCase):
             self.assertEqual(review.main(["reserve", "--default-branch", "main", *common]), 0)
             counts = output.call_args.kwargs["counts"]
             self.assertIn("plan=first", api_mock_body[0])
+            self.assertIn("AI usage goes to `@sam`.", api_mock_body[0])
+            self.assertNotIn("Personal account 22", api_mock_body[0])
             path = pathlib.Path(folder) / "review.json"
             self.assertEqual(review.main(["run", *common, "--head", HEAD, "--base", BASE, "--workdir", folder,
                                           "--prompt", str(ROOT / "prompts/review.md"), "--checkout", folder,
@@ -242,7 +254,8 @@ class Accounts(unittest.TestCase):
                 with self.assertRaises(review.accounts.Paused):
                     review.review_account(9, HEAD, "main", "gate", 0, 0)
             view["closingIssuesReferences"] = {"nodes": [ref], "totalCount": 1}
-            self.assertEqual(review.review_account(9, HEAD, "main", "gate", 0, 0)["payer"], 22)
+            binding, _ = review.review_account(9, HEAD, "main", "gate", 0, 0)
+            self.assertEqual(binding["payer"], 22)
             for head, version, title in [(BASE, 0, "Fix (ABC)"), (HEAD, 1, "Fix (ABC)"), (HEAD, 0, "Fix (OTHER)")]:
                 view["title"] = title
                 with self.assertRaises(review.accounts.Paused):

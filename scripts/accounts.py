@@ -197,6 +197,15 @@ def resolve(issue, pr=0, head="", pr_author=None):
     return binding
 
 
+def payer_notice(issue, binding):
+    # Keep display names out of the identity used to recheck authorization.
+    login = issue.get("author") if issue.get("author_id") == binding["payer"] else next(
+        (row.get("author") for row in issue["comments"] if row.get("user_id") == binding["payer"]), None)
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", login or ""):
+        return "Using a personal AI account."
+    return "AI usage goes to `@" + login + "`."
+
+
 def credential(binding, provider):
     ref = policy().get(str(binding["payer"]), {}).get(provider)
     if not isinstance(ref, str) or not ITEM.fullmatch(ref):
