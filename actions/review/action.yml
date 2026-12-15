@@ -107,6 +107,8 @@ runs:
       if: steps.prepare.outputs.skip == ''
       shell: bash
       env:
+        GH_REPO: ${{ github.repository }}
+        GH_TOKEN: ${{ env.SHERIFF_PERSONAL == 'on' && github.token || '' }}
         CLAUDE_CODE_OAUTH_TOKEN: ${{ inputs.claude-token }}
         OPENCODE_API_KEY: ${{ inputs.opencode-key }}
         PR: ${{ inputs.pr }}

@@ -1,0 +1,291 @@
+#!/usr/bin/env python3
+import importlib.util
+import json
+import os
+import pathlib
+import tempfile
+import unittest
+from unittest import mock
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+def script(name):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / (name + ".py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+work = script("work")
+plan = script("plan")
+review = script("review")
+accounts = plan.accounts
+HEAD = "a" * 40
+BASE = "b" * 40
+REF = "11111111-2222-3333-4444-555555555555"
+POLICY = {"11": {"auto_plan": True, "claude": REF}, "22": {"claude": REF, "opencode": REF}}
+
+
+def note(user, body, number=1, **fields):
+    return dict({"user_id": user, "body": body, "id": number, "edited": False}, **fields)
+
+
+def task(*notes, author=11):
+    return {"number": 7, "author_id": author, "comments": list(notes), "title": "ABC: Example", "decision": False, "open": True}
+
+
+class Accounts(unittest.TestCase):
+    def setUp(self):
+        env = mock.patch.dict(os.environ, {"SHERIFF_PERSONAL": "on", "GITHUB_REPOSITORY_ID": "42", "GH_REPO": "o/r"})
+        env.start()
+        self.addCleanup(env.stop)
+        policy = mock.patch.object(accounts, "policy", return_value=POLICY)
+        policy.start()
+        self.addCleanup(policy.stop)
+
+    def test_handoff_and_replan(self):
+        self.assertEqual(accounts.resolve(task())["payer"], 11)
+        owned = task(note(22, "/sheriff accept"))
+        self.assertEqual(accounts.resolve(owned)["payer"], 22)
+        self.assertEqual(accounts.resolve(owned, 9, HEAD, 22)["payer"], 22)
+        self.assertEqual(accounts.resolve(task(note(22, "/sheriff accept"), note(11, "/sheriff accept", 2)))["payer"], 11)
+
+    def test_no_consent_or_forged_claim(self):
+        for issue in [task(author=22), task(author=None), task(author=33), dict(task(author=None), claimed_by="11")]:
+            with self.assertRaises(accounts.Paused):
+                accounts.resolve(issue)
+        for comment in [note(None, "/sheriff accept"), note(22, "/sheriff accept", edited=True), note(22, "claimed by 22")]:
+            with self.assertRaises(accounts.Paused):
+                accounts.resolve(task(comment), 9, HEAD, 22)
+
+    def test_shared_app_needs_owner_confirmation_for_each_head(self):
+        accepted = note(22, "/sheriff accept")
+        approval = "/sheriff authorize 9 " + HEAD
+        for other in [note(None, approval, 2), note(11, approval, 2), note(22, approval, 2, edited=True),
+                      note(22, approval.replace("9 ", "8 "), 2), note(22, approval.replace(HEAD, BASE), 2)]:
+            with self.assertRaises(accounts.Paused):
+                accounts.resolve(task(accepted, other), 9, HEAD, None)
+        self.assertEqual(accounts.resolve(task(accepted, note(22, approval, 2)), 9, HEAD, None)["payer"], 22)
+
+    def test_missing_credential_never_uses_repository_key(self):
+        with mock.patch.dict(os.environ, {"OPENCODE_API_KEY": "unused"}), mock.patch.object(accounts.subprocess, "run") as call:
+            with self.assertRaises(accounts.Paused):
+                accounts.credential(accounts.resolve(task()), "opencode")
+            call.assert_not_called()
+
+
+    def test_repository_identity_is_bound_even_if_accounts_match(self):
+        binding = accounts.resolve(task())
+        with mock.patch.dict(os.environ, {"GITHUB_REPOSITORY_ID": "43"}), \
+                mock.patch.object(accounts, "credential") as fetch, self.assertRaises(accounts.Paused):
+            invoke = accounts.runner(plan.reviewers, binding, lambda: accounts.resolve(task()), lambda: "plan-7-1")
+            invoke(("claude", "a"), "prompt", ".")
+        fetch.assert_not_called()
+
+    def test_repository_provider_secrets_are_disabled_for_personal_jobs(self):
+        template = (ROOT / "templates/sheriff.yml").read_text()
+        self.assertIn("SHERIFF_PERSONAL: ${{ vars.SHERIFF_PERSONAL }}", template)
+        for key in plan.reviewers.SECRETS.values():
+            lines = [line for line in template.splitlines() if "secrets." + key in line]
+            self.assertEqual(len(lines), 2)
+            for line in lines:
+                self.assertIn("(!vars.SHERIFF_PERSONAL || vars.SHERIFF_PERSONAL == 'off') && secrets.", line)
+
+    def test_sponsorship_applies_only_until_acceptance(self):
+        sponsor = note(22, "/sheriff sponsor")
+        self.assertEqual(accounts.resolve(task(sponsor, author=None))["payer"], 22)
+        with self.assertRaises(accounts.Paused):
+            accounts.resolve(task(sponsor), 9, HEAD, 22)
+        self.assertEqual(accounts.resolve(task(note(11, "/sheriff accept"), sponsor))["payer"], 11)
+
+    def test_removing_an_acceptance_cannot_restore_an_earlier_payer(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(accounts, "STATE", pathlib.Path(folder)):
+            (pathlib.Path(folder) / "42").mkdir()
+            accounts.reserve_call(accounts.resolve(task(note(22, "/sheriff accept"))), "review-9", ("claude", "a"))
+            with self.assertRaises(accounts.Paused):
+                accounts.reserve_call(accounts.resolve(task()), "plan-7-2", ("claude", "a"))
+            accounts.reserve_call(accounts.resolve(task(note(11, "/sheriff accept", 2))), "plan-7-2", ("claude", "a"))
+
+    def test_provider_error_after_partial_output_stops_the_review(self):
+        events = [{"type": "text", "part": {"text": "VERDICT: CLEAN"}}, {"type": "step_finish"}, {"type": "error"}]
+        with self.assertRaises(plan.reviewers.ReviewerError):
+            plan.reviewers.opencode_result("\n".join(map(json.dumps, events)))
+
+    def test_plan_reservation_to_artifact_binds_author_and_prevents_replay(self):
+        issue = dict(task(), author="alex", author_bot=False)
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(accounts, "STATE", pathlib.Path(folder)), \
+                mock.patch.dict(os.environ, {"GH_ACTOR_LOGIN": "gate[bot]"}), mock.patch.object(plan, "read_issue", return_value=issue), \
+                mock.patch.object(plan, "make_role", return_value=lambda login: "maintain"), \
+                mock.patch.object(plan, "post_comment", return_value="10") as post, mock.patch.object(plan, "output") as output, \
+                mock.patch.object(accounts, "credential", return_value="fixture"), mock.patch.object(plan.reviewers, "run") as call:
+            (pathlib.Path(folder) / "42").mkdir()
+            self.assertEqual(plan.main(["reserve", "--issue", "7", "--event", "opened"]), 0)
+            request = output.call_args.kwargs["request"]
+            self.assertEqual(json.loads(request)["account"]["payer"], 11)
+            issue["comments"].append(note(None, post.call_args.args[1], 10, bot=True, author="gate[bot]"))
+            call.return_value = {"provider": "claude", "model": "fixture", "usage": {},
+                                 "text": "\n".join("## " + section + "\nP2" for section in plan.SECTIONS)}
+            path = pathlib.Path(folder) / "plan.json"
+            args = ["run", "--issue", "7", "--request", request, "--base", BASE, "--workdir", folder,
+                    "--prompt", str(ROOT / "prompts/plan.md"), "--out", str(path)]
+            self.assertEqual(plan.main(args), 0)
+            result = json.loads(path.read_text())
+            self.assertTrue(result["ok"])
+            self.assertEqual(plan.usage_of(plan.plan_comment(result))["usage"]["payer_id"], 11)
+            self.assertEqual(plan.main(args), 0)
+            self.assertIn("already started", json.loads(path.read_text())["failure"])
+            call.assert_called_once()
+
+    def test_reserve_and_run_two_reviews_as_accepted_owner(self):
+        view = {"state": "OPEN", "headRefOid": HEAD, "baseRefName": "main", "isDraft": False,
+                "title": "Fix (ABC)", "author": {"databaseId": 22}, "closingIssuesReferences": {
+                    "nodes": [{"repository": {"nameWithOwner": "o/r"}, "number": 7}], "totalCount": 1}}
+        def api(args):
+            if args[0] == "pr":
+                return view
+            if args[1] == "graphql":
+                return {"data": {"repository": {"pullRequest": view}}}
+            if "/compare/" in args[1]:
+                return {"merge_base_commit": {"sha": BASE}}
+            if "/check-runs" in args[1]:
+                return {"check_runs": []}
+            self.assertEqual(args[2], "POST")
+            return {"id": 9}
+
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(review.accounts, "STATE", pathlib.Path(folder)), \
+                mock.patch.dict(os.environ, {"GH_ACTOR_LOGIN": "gate[bot]"}), mock.patch.object(review, "gh_json", side_effect=api), \
+                mock.patch.object(review.accounts, "policy", return_value=POLICY), mock.patch.object(review, "output") as output, \
+                mock.patch.object(review.planner, "read_issue", return_value=task(note(22, "/sheriff accept"))), \
+                mock.patch.object(review, "history", return_value={"first": 0, "final": 0, "unlocks": 0, "edited": False}), \
+                mock.patch.object(review, "run", return_value="M\tscript.py"), mock.patch.object(review.accounts, "credential", return_value="fixture"), \
+                mock.patch.object(review.reviewers, "run") as call:
+            (pathlib.Path(folder) / "42").mkdir()
+            call.return_value = {"provider": "fixture", "model": "fixture", "usage": {}, "text": "VERDICT: CLEAN"}
+            common = ["--pr", "9", "--first-pass", "opencode:cheap"]
+            self.assertEqual(review.main(["reserve", "--default-branch", "main", *common]), 0)
+            counts = output.call_args.kwargs["counts"]
+            path = pathlib.Path(folder) / "review.json"
+            self.assertEqual(review.main(["run", *common, "--head", HEAD, "--base", BASE, "--workdir", folder,
+                                          "--prompt", str(ROOT / "prompts/review.md"), "--checkout", folder,
+                                          "--out", str(path), "--counts", counts]), 0)
+            result = json.loads(path.read_text())
+            self.assertEqual([row["usage"]["payer_id"] for row in result["usage"]], [22, 22])
+            self.assertEqual(call.call_count, 2)
+
+    def test_graphql_uses_user_identity_only(self):
+        raw = {"number": 7, "state": "OPEN", "author": {"__typename": "User", "databaseId": 11},
+               "comments": {"nodes": [{"databaseId": 3, "author": {"__typename": "Bot", "login": "bot"},
+                                       "body": "/sheriff accept"}]}}
+        issue = plan.read_issue(7, lambda args: {"data": {"repository": {"issue": raw}}})
+        self.assertEqual(accounts.resolve(issue)["payer"], 11)
+        self.assertIsNone(issue["comments"][0]["user_id"])
+
+    def test_forged_pr_links_do_not_authorize_review(self):
+        ref = {"repository": {"nameWithOwner": "o/r"}, "number": 7}
+        view = {"state": "OPEN", "headRefOid": HEAD, "baseRefName": "main", "isDraft": False,
+                "title": "Fix (ABC)", "author": {"databaseId": 22}}
+        with mock.patch.object(review, "gh_json", return_value={"data": {"repository": {"pullRequest": view}}}), \
+                mock.patch.object(review.planner, "read_issue", return_value=task(note(22, "/sheriff accept"))), \
+                mock.patch.object(review.accounts, "policy", return_value=POLICY):
+            for links in [[], [ref, ref], [dict(ref, repository={"nameWithOwner": "another/repo"})]]:
+                view["closingIssuesReferences"] = {"nodes": links, "totalCount": len(links)}
+                with self.assertRaises(review.accounts.Paused):
+                    review.review_account(9, HEAD, "main", "gate", 0, 0)
+            view["closingIssuesReferences"] = {"nodes": [ref], "totalCount": 1}
+            self.assertEqual(review.review_account(9, HEAD, "main", "gate", 0, 0)["payer"], 22)
+            for head, version, title in [(BASE, 0, "Fix (ABC)"), (HEAD, 1, "Fix (ABC)"), (HEAD, 0, "Fix (OTHER)")]:
+                view["title"] = title
+                with self.assertRaises(review.accounts.Paused):
+                    review.review_account(9, head, "main", "gate", version, 1)
+
+    def test_personal_mode_cannot_fall_back_in_either_direction(self):
+        with self.assertRaises(accounts.Paused):
+            accounts.runner(plan.reviewers, None, None, None)
+        with mock.patch.dict(os.environ, {"SHERIFF_PERSONAL": "off"}):
+            self.assertIs(accounts.runner(plan.reviewers, None, None, None), plan.reviewers.run)
+            with self.assertRaises(accounts.Paused):
+                accounts.runner(plan.reviewers, accounts.resolve(task()), None, None)
+        with mock.patch.dict(os.environ, {"SHERIFF_PERSONAL": "yes"}), self.assertRaises(accounts.Paused):
+            accounts.enabled()
+
+    def test_vault_rejects_stale_unavailable_and_wrong_items(self):
+        binding = accounts.resolve(task())
+        for value in ["{}", "broken", json.dumps({"id": "other", "login": {"password": "unused"}}),
+                      json.dumps({"id": REF, "deletedDate": "yesterday", "login": {"password": "unused"}})]:
+            with mock.patch.object(accounts.subprocess, "run", return_value=mock.Mock(stdout=value)), self.assertRaises(accounts.Paused):
+                accounts.credential(binding, "claude")
+        with mock.patch.object(accounts.subprocess, "run", side_effect=OSError()) as call, self.assertRaises(accounts.Paused):
+            accounts.credential(binding, "claude")
+        self.assertEqual(call.call_count, 1)
+
+    def test_two_pass_review_rechecks_ownership_and_isolates_each_provider(self):
+        binding = accounts.resolve(task(note(22, "/sheriff accept")))
+        for handoff in [True, False]:
+            with tempfile.TemporaryDirectory() as folder, mock.patch.object(accounts, "STATE", pathlib.Path(folder)), \
+                    mock.patch.object(accounts, "credential", return_value="fixture"), \
+                    mock.patch.dict(os.environ, {"GH_TOKEN": "unused", "BW_SESSION": "unused", "CLAUDE_CODE_OAUTH_TOKEN": "unused"}), \
+                    mock.patch.object(plan.reviewers, "run") as call:
+                (pathlib.Path(folder) / "42").mkdir()
+                call.return_value = {"provider": "p", "model": "m", "text": "VERDICT: CLEAN", "usage": {}}
+                stages = iter(["first", "final"])
+                check = mock.Mock(side_effect=[binding, dict(binding, payer=11) if handoff else binding])
+                invoke = accounts.runner(plan.reviewers, binding, check, lambda: next(stages))
+                def both():
+                    return review.review_run(9, HEAD, BASE, ".", "prompt", ("opencode", "a"), ("claude", "b"),
+                                             3, 3, {"first": 0, "final": 0, "unlocks": 0}, False, runner=invoke)
+                if handoff:
+                    with self.assertRaises(accounts.Paused):
+                        both()
+                    self.assertEqual(call.call_count, 1)
+                else:
+                    self.assertEqual(both()["usage"][1]["usage"]["payer_id"], 22)
+                    self.assertEqual(call.call_count, 2)
+                for args in call.call_args_list:
+                    keys = set(args.kwargs["environ"]) - {"PATH", "HOME", "LANG", "RUNNER_TEMP"}
+                    self.assertEqual(keys, {plan.reviewers.SECRETS[args.args[0][0]]})
+                self.assertEqual(check.call_count, 2)
+
+    def test_duplicate_provider_call_blocked_even_after_timeout(self):
+        binding = accounts.resolve(task())
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(accounts, "STATE", pathlib.Path(folder)), \
+                mock.patch.object(accounts, "credential", return_value="fixture"), \
+                mock.patch.object(plan.reviewers, "run", side_effect=TimeoutError()) as call:
+            (pathlib.Path(folder) / "42").mkdir()
+            invoke = accounts.runner(plan.reviewers, binding, lambda: binding, lambda: "plan-7-1")
+            with self.assertRaises(TimeoutError):
+                invoke(("claude", "a"), "prompt", ".")
+            with self.assertRaises(accounts.Paused):
+                invoke(("claude", "a"), "prompt", ".")
+            self.assertEqual(call.call_count, 1)
+
+    def test_shared_worker_and_author_only_queues(self):
+        for shared, expected in [(False, [1, 3]), (True, [3])]:
+            entries = [{"number": n, "author_id": author, "claimed_by": None}
+                       for n, author in [(1, 11), (2, 22), (3, 22), (4, 11), (5, None)]]
+            view = {"ready": entries, "stages": {"Candidate": entries, "In progress": []}}
+            with mock.patch.object(work, "accepted_by", side_effect=lambda row: {3: 11, 4: 22}.get(row["number"])):
+                work.own_tasks(view, 11, shared)
+            self.assertEqual([row["number"] for row in view["ready"]], expected)
+            self.assertEqual(view["ready"], view["stages"]["Candidate"])
+
+    def test_ineligible_claim_cannot_record_ownership(self):
+        with mock.patch.object(work, "accepted_by", return_value=None), mock.patch.object(work, "user_id", return_value=22), \
+                mock.patch.object(work, "claim") as claim, mock.patch.object(work, "accept") as accept:
+            for owner in [None, 11, 0]:
+                with self.assertRaises(work.WorkError):
+                    work.personal_claim({}, task(), "11", owner)
+            claim.assert_not_called()
+            accept.assert_not_called()
+
+    def test_author_auto_accepts_once_and_detects_handoff(self):
+        with mock.patch.object(work, "accepted_by", side_effect=[None, None, 11, 11, 11, 22]), \
+                mock.patch.object(work, "user_id", return_value=11), mock.patch.object(work, "claim", return_value={}), \
+                mock.patch.object(work, "accept") as accept:
+            for _ in range(2):
+                self.assertEqual(work.personal_claim({}, task(), "agent", None)["owner_id"], 11)
+            accept.assert_called_once()
+            with self.assertRaises(work.WorkError):
+                work.personal_claim({}, task(), "agent", None)
+
+
+if __name__ == "__main__":
+    unittest.main()

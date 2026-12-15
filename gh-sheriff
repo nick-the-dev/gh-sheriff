@@ -471,7 +471,7 @@ def ensure_secrets(info, names, rotate=False):
 
 
 RELEASE = "v1"
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 SHERIFF_REPO = "nick-the-dev/gh-sheriff"
 FOLLOW_REF = re.compile(r"(nick-the-dev/gh-sheriff/actions/[a-z-]+)@v1 # zizmor: ignore\[unpinned-uses\][^\n]*")
 PINNED_REF = re.compile(r"nick-the-dev/gh-sheriff/actions/[a-z-]+@(v\d+\.\d+\.\d+)")
@@ -1382,8 +1382,15 @@ def doctor(args):
         review_needed += plan_secrets(repo)
         problems += plan_problems(info, slug)
     review_present = env_secret_names(repo, REVIEW_ENVIRONMENT)
+    personal = repo_variable(repo, "SHERIFF_PERSONAL").lower()
+    if personal == "on":
+        say("--  personal mode: verify the runner account map, usage directory and Vaultwarden access on the runner")
+        if not repo_variable(repo, "SHERIFF_RUNS_ON"):
+            problems.append("personal mode requires an isolated Sheriff runner (SHERIFF_RUNS_ON)")
+    elif personal not in ("", "off"):
+        problems.append("SHERIFF_PERSONAL must be on or off")
     for name in sorted(set(review_needed)):
-        if name not in review_present:
+        if personal != "on" and name not in review_present:
             problems.append("missing secret " + name + " in the '" + REVIEW_ENVIRONMENT + "' environment")
     for name in sorted(set(review_needed) & secrets_present):
         problems.append(name + " is also in the '" + ENVIRONMENT + "' environment, next to the App key: delete it there")

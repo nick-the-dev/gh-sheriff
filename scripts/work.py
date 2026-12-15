@@ -2,14 +2,20 @@
 """Sheriff work state: one issue per task; its Stage, Verify by and Next action issue fields move with pull requests and releases, and Claimed by names who works on it."""
 import argparse
 import http.client
+import importlib.util
 import json
 import os
+import pathlib
 import re
 import subprocess
 import sys
 import time
 import urllib.error
 import urllib.request
+
+_SPEC = importlib.util.spec_from_file_location("sheriff_accounts", pathlib.Path(__file__).with_name("accounts.py"))
+accounts = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(accounts)
 
 STAGES = ("Candidate", "In progress", "Merged", "Released", "Verified", "Parked")
 FORWARD = STAGES[:5]
@@ -148,7 +154,7 @@ def require(known):
     return known
 
 
-ISSUE = """id number title state stateReason url createdAt updatedAt closedAt issueType{name} labels(first:20){nodes{name}}
+ISSUE = """id number title author{login ... on User{databaseId}} state stateReason url createdAt updatedAt closedAt issueType{name} labels(first:20){nodes{name}}
  assignees(first:10){nodes{login}}
  issueFieldValues(first:20){nodes{__typename
   ... on IssueFieldSingleSelectValue{name field{... on IssueFieldSingleSelect{name}}}
@@ -193,6 +199,7 @@ def to_item(node):
     kind = (node.get("issueType") or {}).get("name")
     labels = [label.get("name") for label in (node.get("labels") or {}).get("nodes") or []]
     return {"id": match.group(1) if match else None, "node": node["id"], "number": node["number"],
+            "author": (node.get("author") or {}).get("login"), "author_id": (node.get("author") or {}).get("databaseId"),
             "title": title[len(match.group(0)):] if match else title, "open": node.get("state") == "OPEN",
             "reason": node.get("stateReason"), "url": node.get("url"), "created": node.get("createdAt") or "",
             "updated": node.get("updatedAt") or "", "closed": node.get("closedAt"), "type": kind, "labels": sorted(filter(None, labels)),
@@ -814,6 +821,75 @@ def render(view):
     return "\n".join(lines)
 
 
+OWNERSHIP = """query($id:ID!,$cursor:String){node(id:$id){... on Issue{
+ comments(first:100,after:$cursor){pageInfo{hasNextPage endCursor}
+ nodes{body lastEditedAt author{... on User{databaseId}}}}}}}"""
+
+
+def accepted_by(item):
+    cursor = owner = None
+    while True:
+        page = gql(OWNERSHIP, {"id": item["node"], "cursor": cursor})["node"]["comments"]
+        rows = [{"user_id": (row.get("author") or {}).get("databaseId"), "edited": bool(row.get("lastEditedAt")),
+                 "body": row["body"]} for row in page["nodes"]]
+        accepted = accounts.acceptance(rows)
+        if accepted:
+            owner = accepted["user_id"]
+        if not page["pageInfo"]["hasNextPage"]:
+            return owner
+        cursor = page["pageInfo"]["endCursor"]
+
+
+def user_id():
+    user = api(["user"])
+    if user.get("type") != "User" or not user.get("id"):
+        raise WorkError("use your personal GitHub identity to accept work")
+    return user["id"]
+
+
+def own_tasks(view, person, shared):
+    def eligible(item):
+        owner = accepted_by(item)
+        item["owner_id"] = owner
+        return (owner or (None if shared else item.get("author_id"))) == person
+
+    view["ready"] = [row for row in view["ready"] if eligible(row)]
+    ready = {row["number"] for row in view["ready"]}
+    for stage in ("Candidate", "In progress"):
+        view["stages"][stage] = [row for row in view["stages"][stage]
+                                 if row["number"] in ready or (row["claimed_by"] and eligible(row))]
+    return view
+
+
+def accept(item, person):
+    if not item["open"] or item["decision"]:
+        raise WorkError("only an open task can be accepted")
+    gql(COMMENT_MUTATION, {"id": item["node"], "body": "/sheriff accept"})
+    if accepted_by(item) != person:
+        raise WorkError("could not confirm ownership after acceptance")
+    return {"ok": True, "number": item["number"], "owner_id": person}
+
+
+def personal_claim(known, item, who, owner_id):
+    person = owner_id if owner_id is not None else user_id()
+    accepted = accepted_by(item)
+    if person <= 0 or (accepted or (None if owner_id is not None else item.get("author_id"))) != person:
+        raise WorkError("another owner or no eligible author; the new owner must explicitly accept this task")
+    result = claim(known, item, who)
+    current = accepted_by(item)
+    if not current and not accepted:
+        accept(item, person)
+    elif current != person:
+        raise WorkError("ownership changed during claim; stop work")
+    return dict(result, owner_id=person)
+
+
+def worker_options(command):
+    group = command.add_mutually_exclusive_group()
+    group.add_argument("--mine", action="store_true", help="use my GitHub identity for my own issues and accepted tasks")
+    group.add_argument("--owner-id", type=int, help="shared worker routing only, for tasks already accepted by this numeric GitHub user ID")
+
+
 def run(args):
     use_repo(args.repo)
     command = args.task_command
@@ -823,7 +899,11 @@ def run(args):
         return board_status(args.project or board_title(REPO), args.apply)
     if command == "status":
         view = overview(issues("OPEN"), set(pull_requests(merged=False)[0]))
+        if args.mine or args.owner_id is not None:
+            own_tasks(view, args.owner_id if args.owner_id is not None else user_id(), args.owner_id is not None)
         return view if args.json else render(view)
+    if command == "accept":
+        return accept(lookup(args.task), user_id())
     if command == "show":
         return lookup(args.task)
     if command == "reply":
@@ -840,6 +920,8 @@ def run(args):
     if not item["open"] and item["reason"] != "COMPLETED":
         raise WorkError("#" + str(item["number"]) + " is closed as " + str(item["reason"] or "not planned").lower().replace("_", " "))
     if command == "claim":
+        if args.mine or args.owner_id is not None:
+            return personal_claim(known, item, claimant(args.by), args.owner_id)
         return claim(known, item, claimant(args.by))
     if command == "release":
         return release(known, item, args.by, args.force)
@@ -902,6 +984,9 @@ def add_commands(parser):
     claimed = sub.add_parser("claim", parents=[common], help="record who works on a task before the work starts; refused if someone else holds it")
     claimed.add_argument("task", help="task id or #issue number")
     claimed.add_argument("--by", help="who claims it (default: SHERIFF_AGENT, else your gh login)")
+    worker_options(claimed)
+    accepted = sub.add_parser("accept", parents=[common], help="accept future implementation, replans and reviews on your own account")
+    accepted.add_argument("task", help="task id or #issue number")
     released = sub.add_parser("release", parents=[common], help="clear a task's claim")
     released.add_argument("task", help="task id or #issue number")
     released.add_argument("--by", help="who releases it (default: SHERIFF_AGENT, else your gh login)")
@@ -918,6 +1003,7 @@ def add_commands(parser):
     dropped.add_argument("--reason", required=True)
     status = sub.add_parser("status", parents=[common], help="open work by stage, ready tasks, and issues where a person commented last")
     status.add_argument("--json", action="store_true")
+    worker_options(status)
     reply = sub.add_parser("reply", parents=[common], help="answer a person's comment on an issue")
     reply.add_argument("task", help="task id or #issue number")
     reply.add_argument("--body-file", required=True, help="- reads standard input")

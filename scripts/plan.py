@@ -70,11 +70,16 @@ SHA = re.compile(r"[0-9a-f]{40}")
 MODEL_NAME = re.compile(r"[A-Za-z0-9._:/-]{1,80}")
 REQUESTER = re.compile(r"(?:[A-Za-z0-9-]{1,39}(?:\[bot\])?)?")
 ISSUE_QUERY = """query($owner:String!,$name:String!,$number:Int!,$cursor:String){repository(owner:$owner,name:$name){issue(number:$number){
-  number title body state author{login __typename} issueType{name} labels(first:20){nodes{name}}
-  comments(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{databaseId body createdAt lastEditedAt author{login __typename} editor{login}}}}}}"""
+  number title body state author{login __typename ... on User{databaseId}} issueType{name} labels(first:20){nodes{name}}
+  comments(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{databaseId body createdAt lastEditedAt author{login __typename ... on User{databaseId}} editor{login}}}}}}"""
 _SPEC = importlib.util.spec_from_file_location("sheriff_reviewers", pathlib.Path(__file__).with_name("reviewers.py"))
 reviewers = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(reviewers)
+
+
+_ACCOUNTS = importlib.util.spec_from_file_location("sheriff_accounts", pathlib.Path(__file__).with_name("accounts.py"))
+accounts = importlib.util.module_from_spec(_ACCOUNTS)
+_ACCOUNTS.loader.exec_module(accounts)
 
 
 class PlanError(Exception):
@@ -144,7 +149,7 @@ def read_issue(number, fetch):
         page = raw.get("comments") or {}
         for node in page.get("nodes") or []:
             author = node.get("author") or {}
-            comments.append({"id": node.get("databaseId"), "author": login_of(author), "bot": author.get("__typename") == "Bot",
+            comments.append({"id": node.get("databaseId"), "user_id": author.get("databaseId"), "author": login_of(author), "bot": author.get("__typename") == "Bot",
                              "body": node.get("body") or "", "created": node.get("createdAt") or "",
                              "edited": bool(node.get("lastEditedAt")), "editor": (node.get("editor") or {}).get("login") or ""})
         if issue is None:
@@ -152,7 +157,7 @@ def read_issue(number, fetch):
             kind = ((raw.get("issueType") or {}).get("name") or "").lower()
             author = raw.get("author") or {}
             issue = {"number": raw.get("number"), "title": raw.get("title") or "", "body": raw.get("body") or "",
-                     "open": raw.get("state") == "OPEN", "author": login_of(author), "author_bot": author.get("__typename") == "Bot",
+                     "open": raw.get("state") == "OPEN", "author_id": author.get("databaseId"), "author": login_of(author), "author_bot": author.get("__typename") == "Bot",
                      "decision": kind == "decision" or "decision" in labels, "labels": labels}
         if not (page.get("pageInfo") or {}).get("hasNextPage"):
             return dict(issue, comments=comments)
@@ -360,7 +365,8 @@ def answer_of(comments, found, slug, role, deciders, since):
     for comment in reversed(comments):
         if comment["created"] <= after:
             return None
-        if PLAN_COMMAND.match(comment["body"]) or REPLAN_COMMAND.match(comment["body"]):
+        if (PLAN_COMMAND.match(comment["body"]) or REPLAN_COMMAND.match(comment["body"])
+                or re.match(r"^\s*/sheriff (accept|sponsor|authorize)\b", comment["body"])):
             continue
         if not comment["bot"] and (comment["author"].lower() in deciders or role(comment["author"]) in MAINTAINER_ROLES):
             return comment
@@ -453,6 +459,15 @@ def reserve(args):
     named = "" if task_id(issue["title"]) or issue["author_bot"] else name_task(issue["title"], issue["number"])
     candidate = dict(issue, title=(named + ": " + issue["title"])[:TITLE_MAX]) if named else issue
     decided = decide(candidate, slug, role, logins(args.ack_authors), logins(args.unlock_authors), args.rounds, now, opened, logins(args.deciders))
+    binding = None
+    if decided["action"] == "plan" and accounts.enabled():
+        try:
+            binding = accounts.resolve(issue)
+        except accounts.Paused as exc:
+            body = "Sheriff paused planning. " + str(exc) + "."
+            if not any(c["body"] == body and c["bot"] and bare(c["author"]) == slug for c in issue["comments"]):
+                post_comment(args.issue, body)
+            return output(skip=str(exc), **empty)
     named = named if decided["action"] == "plan" else ""
     if named:
         gh_json(["api", "-X", "PATCH", "repos/{owner}/{repo}/issues/" + str(args.issue), "-f", "title=" + candidate["title"]])
@@ -470,8 +485,13 @@ def reserve(args):
     link = " ([workflow run](" + server + "/" + repo + "/actions/runs/" + run_id + "))" if server and repo and run_id else ""
     version = decided["version"]
     lead = "Sheriff named this task `" + named + "`. " if named else ""
+    if binding:
+        lead += "Personal account " + str(binding["payer"]) + ". "
     comment_id = post_comment(args.issue, "<!-- sheriff-plan-start v=" + str(version) + " -->\n" + lead + "Sheriff is writing plan v" + str(version) + " for this issue" + link)
-    request = json.dumps({"version": version, "reason": decided["reason"], "requester": decided["requester"]}, separators=(",", ":"))
+    payload = {"version": version, "reason": decided["reason"], "requester": decided["requester"]}
+    if binding:
+        payload.update(account=binding, comment_id=comment_id, app=slug)
+    request = json.dumps(payload, separators=(",", ":"))
     return output(skip="", version=version, comment_id=comment_id, request=request, app=slug)
 
 
@@ -608,7 +628,17 @@ def run_plan(args):
     try:
         spec = reviewers.parse_spec(args.model or DEFAULT_MODEL)
         web = reviewers.web_tools(args.web, args.fetch_domains)
-        result = reviewers.run(spec, pathlib.Path(args.prompt).read_text(), args.workdir, turns=args.turns, web=web if spec[0] == "claude" else ())
+
+        def check():
+            issue = read_issue(args.issue, gh_json)
+            if not issue or not open_reservation(issue["comments"], request["comment_id"], record["version"], request["app"]):
+                raise accounts.Paused("plan reservation is no longer open")
+            return accounts.resolve(issue)
+        operation = "plan-" + str(args.issue) + "-" + str(record["version"])
+        invoke = accounts.runner(reviewers, request.get("account"), check, lambda: operation)
+        result = invoke(spec, pathlib.Path(args.prompt).read_text(), args.workdir, turns=args.turns, web=web if spec[0] == "claude" else ())
+    except accounts.Paused as exc:
+        record["failure"] = "personal planning paused: " + str(exc)
     except reviewers.ReviewerError as exc:
         record["failure"] = "the planner ended without a result: " + str(exc)
     else:
@@ -791,7 +821,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         {"reserve": reserve, "decide": recheck, "prepare": prepare, "run": run_plan, "post": post}[args.command](args)
-    except (PlanError, reviewers.ReviewerError) as exc:
+    except (PlanError, reviewers.ReviewerError, accounts.Paused) as exc:
         print(json.dumps({"ok": False, "error": str(exc)}), file=sys.stderr, flush=True)
         return 1
     return 0
