@@ -7,6 +7,19 @@ release is made.
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-15
+
+### Changed
+
+- The installer asks who pays for AI planning and reviews before changing repository settings.
+  Choose individual accounts (`--personal`) or repository keys (`--shared`). Enter has no default.
+
+### Upgrading
+
+- For first-time installs without a terminal or with `--yes`, add `--personal` or `--shared` to your
+  command, including dry runs. Without a choice Sheriff stops before making changes.
+- Existing installs keep their billing settings. No workflow update is needed.
+
 ## [1.6.0] - 2026-12-15
 
 ### Added
@@ -191,7 +204,8 @@ First versioned release. Sheriff is in beta: behaviour, settings and messages ca
   a person set is never changed.
 - Plans and reviews are written in plain language.
 
-[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.6.0...HEAD
+[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.7.0...HEAD
+[1.7.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.5.1...v1.6.0
 [1.5.1]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.4.0...v1.5.0
