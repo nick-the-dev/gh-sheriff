@@ -486,7 +486,7 @@ def reserve(args):
     version = decided["version"]
     lead = "Sheriff named this task `" + named + "`. " if named else ""
     if binding:
-        lead += "Personal account " + str(binding["payer"]) + ". "
+        lead += accounts.payer_notice(issue, binding) + " "
     comment_id = post_comment(args.issue, "<!-- sheriff-plan-start v=" + str(version) + " -->\n" + lead + "Sheriff is writing plan v" + str(version) + " for this issue" + link)
     payload = {"version": version, "reason": decided["reason"], "requester": decided["requester"]}
     if binding:

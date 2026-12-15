@@ -255,7 +255,7 @@ def review_account(pr, head, branch, slug, version, plan_id):
     current = planner.current_plan(issue["comments"], slug)
     if version and (not current or (current["version"], current["id"]) != (version, plan_id)):
         raise accounts.Paused("the plan changed")
-    return accounts.resolve(issue, pr, head, (view.get("author") or {}).get("databaseId"))
+    return accounts.resolve(issue, pr, head, (view.get("author") or {}).get("databaseId")), issue
 
 
 def review_models(args, counts):
@@ -303,7 +303,7 @@ def reserve(args):
         try:
             if planning and not plan_version:
                 raise accounts.Paused("the linked task needs a current plan")
-            binding = review_account(args.pr, head, args.default_branch, slug, plan_version, plan_id)
+            binding, issue = review_account(args.pr, head, args.default_branch, slug, plan_version, plan_id)
         except accounts.Paused as exc:
             body = "Sheriff paused review. " + str(exc) + "."
             _, reviews = app_reviews(args.pr, slug)
@@ -329,7 +329,7 @@ def reserve(args):
     server, repo, run_id = (os.environ.get(name, "").strip() for name in ("GITHUB_SERVER_URL", "GITHUB_REPOSITORY", "GITHUB_RUN_ID"))
     link = " ([workflow run](" + server + "/" + repo + "/actions/runs/" + run_id + "))" if server and repo and run_id else ""
     if counts.get("account"):
-        link += ". Personal account " + str(counts["account"]["payer"]) + ". If interrupted, check the workflow before retrying."
+        link += ". " + accounts.payer_notice(issue, binding) + " If interrupted, check the workflow before retrying."
     body = ("Sheriff review in progress at head `" + head[:12] + "`" + link
             + "\n\n<!-- sheriff-start sha=" + head + " base=" + base_sha + " plan=" + stage + " -->")
     created = gh_json(["api", "-X", "POST", "repos/{owner}/{repo}/pulls/" + str(args.pr) + "/reviews",
@@ -354,7 +354,8 @@ def run_reviews(args):
     counts = round_counts(args.counts)
 
     def check():
-        return review_account(args.pr, args.head, counts["branch"], counts["app"], args.plan_version, args.plan_id)
+        binding, _ = review_account(args.pr, args.head, counts["branch"], counts["app"], args.plan_version, args.plan_id)
+        return binding
 
     operation = f"review-{args.pr}-{args.head}-{args.base}-{args.plan_id}-"
     first, final = review_models(args, counts)

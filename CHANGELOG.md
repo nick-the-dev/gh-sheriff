@@ -7,6 +7,13 @@ release is made.
 
 ## [Unreleased]
 
+## [1.9.1] - 2026-12-15
+
+### Fixed
+
+- Planning and review progress messages show the payer's GitHub username in inline code
+  to avoid sending a mention. Authorization and usage records still use numeric GitHub IDs.
+
 ## [1.9.0] - 2026-12-15
 
 ### Fixed
@@ -235,7 +242,8 @@ First versioned release. Sheriff is in beta: behaviour, settings and messages ca
   a person set is never changed.
 - Plans and reviews are written in plain language.
 
-[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.9.0...HEAD
+[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.9.1...HEAD
+[1.9.1]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.9.0...v1.9.1
 [1.9.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.8.1...v1.9.0
 [1.8.1]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.8.0...v1.8.1
 [1.8.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.7.0...v1.8.0
