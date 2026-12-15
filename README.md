@@ -172,7 +172,9 @@ make. A repository that already has Sheriff takes new releases with [`gh sheriff
    finishes (those runs never start a review); run `install` again after adding or renaming one.
 5. Turns on auto-merge and creates a ruleset named `Sheriff` on the default branch. It requires a pull request,
    `Review` and `Merge gate`, and every review thread resolved, and it blocks deletion and force-pushes. Your existing
-   required checks are kept.
+   required checks are kept. With individual accounts and no `SHERIFF_RUNS_ON`, installation leaves merge
+   rules unchanged even with `--yes`. Set up the isolated runner and verify a payer before running
+   `gh sheriff install` again to require reviews.
 6. Adds four issue fields to your account and a Projects board named `<repo> work`, or the existing board you name with
    `--project-name` (saved as `SHERIFF_PROJECT`), then turns work state on and sets `SHERIFF_WORK_STATE_SINCE` (skip
    with `--no-work-state`). Re-running `install` on an existing install never turns work state on; use

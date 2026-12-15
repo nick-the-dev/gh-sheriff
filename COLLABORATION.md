@@ -8,8 +8,10 @@ gh sheriff install --personal --repo OWNER/REPO
 ```
 
 This still sets up the GitHub App that posts plans and verdicts. It never prompts for or stores a repository
-AI key. You can install before anyone enrolls. **Required checks can block merging until the runner and at
-least one payer are ready.** Reinstalling without the flag preserves the setting. The `models` command
+AI key. You can install before anyone enrolls. From v1.8.1, if `SHERIFF_RUNS_ON` is unset, installation
+leaves merge rules unchanged. Configure the isolated runner and verify a payer before rerunning
+`gh sheriff install` to require reviews. A runner label alone cannot prove that an account works.
+Reinstalling without the billing flag preserves the setting. The `models` command
 changes defaults without asking for keys. Rotate individual credentials in the vault.
 
 Starting in v1.7, `gh sheriff install` asks who pays on first setup. Choose **Individual accounts** or
