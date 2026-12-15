@@ -64,6 +64,19 @@ class OutputTests(unittest.TestCase):
 
 
 class LockdownTests(unittest.TestCase):
+    def test_opus_can_consult_fable_and_reports_combined_usage(self):
+        usage = {"claude-opus-5-5": {"inputTokens": 3}, "claude-fable-5-2": {"inputTokens": 7}}
+        fake = mock.Mock(returncode=0, stdout=json.dumps({"result": "ok", "modelUsage": usage}))
+        with mock.patch.object(reviewers.subprocess, "run", return_value=fake) as call:
+            result = reviewers.run(("claude", "claude-opus-5-5+fable"), "prompt", ".", {"CLAUDE_CODE_OAUTH_TOKEN": "fixture"})
+        command = call.call_args.args[0]
+        self.assertEqual(command[command.index("--model") + 1], "claude-opus-5-5")
+        self.assertEqual(command[command.index("--advisor") + 1], "claude-fable-5-2")
+        self.assertEqual(result["model"], "claude-opus-5-5")
+        self.assertEqual(result["usage"]["input"], 10)
+        self.assertEqual(result["usage"]["fable_input"], 7)
+        self.assertNotIn("--advisor", reviewers.claude_command("claude-opus-5-5", "prompt"))
+
     def test_claude_gets_read_only_tools_and_denied_paths(self):
         command = reviewers.claude_command("claude-opus-5-5", "p")
         self.assertIn("Bash", command[command.index("--disallowedTools"):])

@@ -1069,6 +1069,13 @@ class AccountCommandTests(unittest.TestCase):
             self.assertIn("providers=claude", text)
             self.assertIn("plan=claude:planner first=off final=claude:final", text)
 
+    def test_advisor_registration(self):
+        spec = "claude:claude-opus-5-5+fable"
+        self.account("add", "--repo-id", "42", "--user-id", "11", "--claude-item", self.ref,
+                     "--plan-model", spec, "--review-model", spec, "--first-pass", "claude:claude-sonnet-5-5")
+        text = self.account("list", "--repo-id", "42")
+        self.assertIn("plan=" + spec + " first=claude:claude-sonnet-5-5 final=" + spec, text)
+
     def test_add_preserves_existing_mapping_and_rejects_shared_or_invalid_items(self):
         add = ["add", "--repo-id", "42", "--user-id"]
         self.account(*add, "11", "--claude-item", self.ref)

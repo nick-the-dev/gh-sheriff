@@ -435,6 +435,14 @@ Claude models run on a Claude subscription, not an Anthropic API key:
 | Claude (any plan that includes Claude Code) | The smart review and the plan, or a cheap review with a small model | `claude:claude-opus-5-5`, `claude:claude-haiku-5-5` | `CLAUDE_CODE_OAUTH_TOKEN`, from `claude setup-token` |
 | [OpenCode](https://opencode.ai) Go or Zen | The cheap review | `opencode:opencode-go/deepseek-v4.1-flash`, or another `opencode:` model | `OPENCODE_API_KEY` |
 
+On shared accounts, set `SHERIFF_PLAN_MODEL` or `SHERIFF_REVIEW_MODEL` to `claude:claude-opus-5-5+fable`
+to let Opus consult [Fable 5.2](https://code.claude.com/docs/en/advisor) when needed. Use plain
+`claude:claude-opus-5-5` to turn it off. First passes always run without this advisor.
+[Individual accounts](COLLABORATION.md#runner-setup) must opt in separately for each stage.
+Consultations use the same Claude account and can consume usage credits depending on its plan.
+Sheriff includes both models in the stage totals. The usage record includes `fable_input` when
+Claude Code reports Fable usage.
+
 Not supported yet: Anthropic API keys, OpenAI or Codex.
 
 `gh sheriff models` changes reviewers. `gh sheriff stats` shows the smart model's share of the review work and its

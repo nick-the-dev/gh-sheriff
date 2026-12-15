@@ -97,13 +97,15 @@ collection and the project collections they need. Sheriff still requires separat
      --claude-item "$ALEX_CLAUDE_ITEM_ID" --opencode-item "$ALEX_OPENCODE_ITEM_ID" \
      --first-pass opencode:opencode-go/deepseek-v4.1-flash
    gh sheriff account add --repo-id 42 --user-id 22 \
-     --claude-item "$SAM_CLAUDE_ITEM_ID" --first-pass claude:claude-haiku-5-5 \
-     --plan-model claude:claude-opus-5-5 --review-model claude:claude-opus-5-5
+     --claude-item "$SAM_CLAUDE_ITEM_ID" --first-pass claude:claude-sonnet-5-5 \
+     --plan-model claude:claude-opus-5-5+fable --review-model claude:claude-opus-5-5+fable
    gh sheriff account list --repo-id 42
    ```
 
    Alex opted into automatic planning. Sam must explicitly sponsor planning or accept work. Sam's reviews
-   use Claude for both passes. Omitted models inherit the repository defaults. An explicit `--first-pass ''`
+   use Sonnet for the first pass. Sam opted into Fable 5.2 advice for Opus planning and final review.
+   Only add `+fable` with that person's consent. Remove it from either model to disable advice for that
+   stage. Omitted models inherit the repository's main model without its advisor. An explicit `--first-pass ''`
    skips the preliminary review. If the selected model requires a missing credential, the job pauses.
 
    `account list` shows GitHub IDs, provider names, automatic planning and model choices. It does not check
@@ -116,7 +118,7 @@ collection and the project collections they need. Sheriff still requires separat
      "22": {
        "auto_plan": false,
        "claude": "<item UUID>",
-       "models": {"first": "claude:claude-haiku-5-5", "final": "claude:claude-opus-5-5", "plan": "claude:claude-opus-5-5"}
+       "models": {"first": "claude:claude-sonnet-5-5", "final": "claude:claude-opus-5-5+fable", "plan": "claude:claude-opus-5-5+fable"}
      }
    }
    ```
