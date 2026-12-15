@@ -258,6 +258,12 @@ def review_account(pr, head, branch, slug, version, plan_id):
     return accounts.resolve(issue, pr, head, (view.get("author") or {}).get("databaseId"))
 
 
+def review_models(args, counts):
+    binding = counts.get("account")
+    return (accounts.model(binding, "first", reviewers.parse_spec(args.first_pass)),
+            accounts.model(binding, "final", reviewers.parse_spec(args.final) or DEFAULT_FINAL))
+
+
 def reserve(args):
     login = os.environ.get("GH_ACTOR_LOGIN", "").strip()
     if not login:
@@ -293,19 +299,6 @@ def reserve(args):
     counts = history(args.pr, slug, listed)
     if counts["edited"] and counts["unlocks"]:
         counts["edited"] = False
-    first_spec, final_spec = reviewers.parse_spec(args.first_pass), reviewers.parse_spec(args.final) or DEFAULT_FINAL
-    steps = plan(counts, first_spec, False, args.first_rounds, args.final_rounds)
-    packed = json.dumps(counts, separators=(",", ":"))
-    if counts["edited"] or not (steps["first"] or steps["final"]):
-        if "budget" in stages:
-            return output(skip="review budget used at this head", **empty)
-        record = review_run(args.pr, head, base_sha, "", "", first_spec, final_spec, args.first_rounds, args.final_rounds, counts, False,
-                            plan_version=plan_version, plan_id=plan_id)
-        with tempfile.TemporaryDirectory() as folder:
-            path = pathlib.Path(folder) / "verdict.json"
-            path.write_text(json.dumps(record))
-            post(path, args.default_branch)
-        return output(skip="decided", **dict(empty, counts=packed))
     if accounts.enabled():
         try:
             if planning and not plan_version:
@@ -319,7 +312,19 @@ def reserve(args):
                          "-f", "event=COMMENT", "-f", "commit_id=" + head, "-f", "body=" + body])
             return output(skip=str(exc), **empty)
         counts.update(account=binding, app=slug, branch=args.default_branch)
-        packed = json.dumps(counts, separators=(",", ":"))
+    first_spec, final_spec = review_models(args, counts)
+    steps = plan(counts, first_spec, False, args.first_rounds, args.final_rounds)
+    packed = json.dumps(counts, separators=(",", ":"))
+    if counts["edited"] or not (steps["first"] or steps["final"]):
+        if "budget" in stages:
+            return output(skip="review budget used at this head", **empty)
+        record = review_run(args.pr, head, base_sha, "", "", first_spec, final_spec, args.first_rounds, args.final_rounds, counts, False,
+                            plan_version=plan_version, plan_id=plan_id)
+        with tempfile.TemporaryDirectory() as folder:
+            path = pathlib.Path(folder) / "verdict.json"
+            path.write_text(json.dumps(record))
+            post(path, args.default_branch)
+        return output(skip="decided", **dict(empty, counts=packed))
     stage = "first" if steps["first"] else "final"
     server, repo, run_id = (os.environ.get(name, "").strip() for name in ("GITHUB_SERVER_URL", "GITHUB_REPOSITORY", "GITHUB_RUN_ID"))
     link = " ([workflow run](" + server + "/" + repo + "/actions/runs/" + run_id + "))" if server and repo and run_id else ""
@@ -352,11 +357,11 @@ def run_reviews(args):
         return review_account(args.pr, args.head, counts["branch"], counts["app"], args.plan_version, args.plan_id)
 
     operation = f"review-{args.pr}-{args.head}-{args.base}-{args.plan_id}-"
-    first = reviewers.parse_spec(args.first_pass)
+    first, final = review_models(args, counts)
     stages = iter(["first", "final"] if first and counts["first"] < args.first_rounds else ["final"])
     invoke = accounts.runner(reviewers, counts.get("account"), check, lambda: operation + next(stages))
     record = review_run(args.pr, args.head, args.base, args.workdir, pathlib.Path(args.prompt).read_text(),
-                        first, reviewers.parse_spec(args.final) or DEFAULT_FINAL,
+                        first, final,
                         args.first_rounds, args.final_rounds, counts,
                         docs_only(run(["git", "diff", "--name-status", "--no-renames", args.base + "..HEAD"], cwd=args.checkout)),
                         invoke, plan_version=args.plan_version, plan_id=args.plan_id)

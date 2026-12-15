@@ -626,7 +626,7 @@ def run_plan(args):
     request = json.loads(args.request)
     record = {"issue": args.issue, "version": int(request["version"]), "ok": False}
     try:
-        spec = reviewers.parse_spec(args.model or DEFAULT_MODEL)
+        spec = accounts.model(request.get("account"), "plan", reviewers.parse_spec(args.model or DEFAULT_MODEL))
         web = reviewers.web_tools(args.web, args.fetch_domains)
 
         def check():

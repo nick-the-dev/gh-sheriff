@@ -1,8 +1,19 @@
 # Personal AI subscriptions across shared repositories
 
-Sheriff uses [repository credentials](README.md#reviewers) by default. From v1.5, a team with a trusted
-Linux runner can opt into personal accounts for planning and reviews. Each coding worker still needs its
-own provider login. You can try [queue filtering](#whose-worker-picks-up-a-ready-task) independently.
+For a new repository, choose individual billing from the start with Sheriff v1.6 or later.
+
+```sh
+gh sheriff install --personal --repo OWNER/REPO --dry-run
+gh sheriff install --personal --repo OWNER/REPO
+```
+
+This still sets up the GitHub App that posts plans and verdicts. It never prompts for or stores a repository
+AI key. You can install before anyone enrolls. **Required checks can block merging until the runner and at
+least one payer are ready.** Reinstalling without the flag preserves the setting. The `models` command
+changes defaults without asking for keys. Rotate individual credentials in the vault.
+
+A fresh install without the flag uses [repository credentials](README.md#reviewers). Each coding worker
+still needs its own provider login. You can try [queue filtering](#whose-worker-picks-up-a-ready-task) independently.
 
 ## Who pays
 
@@ -34,8 +45,9 @@ once and authorize its use separately for each repository. For example, Sam can 
 one repository and keep a second repository entirely out of that subscription. Joining the vault organization,
 getting repository access or accepting work in the first repository grants no spending rights in the second.
 
-The repository chooses the models and round limits. Each collaborator chooses which provider credentials to
-supply and whether to allow automatic planning. If a required credential is missing, Sheriff stops. It never
+The repository sets default models and round limits. Each collaborator agrees with the runner operator on
+their models, providers and whether to allow automatic planning. Model choices follow the payer and never
+change round limits. If a required credential is missing, Sheriff stops. It never
 substitutes someone else's account or a weaker reviewer.
 
 With Vaultwarden, keep shared project secrets separate from each collaborator's AI credentials. Give a dedicated
@@ -59,8 +71,9 @@ collection and the project collections they need. Sheriff still requires separat
 
 ## Runner setup
 
-1. Upgrade the extension and run `gh sheriff update`. Merge the updated workflow before opting in. Check that
-   both environments are restricted to the default branch. Keep `SHERIFF_PERSONAL` unset for repository billing.
+1. For a new installation use `--personal` as shown above. To migrate an existing installation, upgrade the
+   extension and run `gh sheriff update`. Merge the workflow update before changing billing. Check that both
+   environments are restricted to the default branch. Keep `SHERIFF_PERSONAL` unset for repository billing.
 2. Use `SHERIFF_RUNS_ON` to select isolated Linux runners restricted to this trusted workflow on the protected
    default branch. Never let a PR, a general coding session or another workflow run arbitrary code on them.
    Use clean workspaces and restrict access to the runner host. The vault service account needs the Bitwarden
@@ -69,27 +82,54 @@ collection and the project collections they need. Sheriff still requires separat
 3. Get the repository ID with `gh api repos/OWNER/REPO --jq .id`. Each person confirms their GitHub user ID
    with `gh api user --jq .id`. After consent, the operator maps each **individual** ID to the UUIDs of that
    person's Vaultwarden login items in `/etc/gh-sheriff/<repository-id>.json` on the runners. Reserve and model
-   jobs need the same read-only map. Never register a shared login. Each item's password holds one provider
-   credential. Use only credentials the provider permits for automated use.
+   jobs need the same read-only map. Each item's password holds one provider credential. Only use
+   provider-approved automation credentials. Keep them out of shared project collections. A trusted runner
+   needs access to the credential while making a call, even when collaborators cannot read each other's items.
+
+   On the Linux host, create `/etc/gh-sheriff` for the operator and use the following commands with the
+   actual numeric IDs and vault item UUIDs. The operator writes the map, and jobs only need read access.
+   The first map is created with mode 0600. Grant the runner read access before starting jobs.
+
+   ```sh
+   gh sheriff account add --repo-id 42 --user-id 11 --auto-plan \
+     --claude-item "$ALEX_CLAUDE_ITEM_ID" --opencode-item "$ALEX_OPENCODE_ITEM_ID" \
+     --first-pass opencode:opencode-go/deepseek-v4.1-flash
+   gh sheriff account add --repo-id 42 --user-id 22 \
+     --claude-item "$SAM_CLAUDE_ITEM_ID" --first-pass claude:claude-haiku-5-5 \
+     --plan-model claude:claude-opus-5-5 --review-model claude:claude-opus-5-5
+   gh sheriff account list --repo-id 42
+   ```
+
+   Alex opted into automatic planning. Sam must explicitly sponsor planning or accept work. Sam's reviews
+   use Claude for both passes. Omitted models inherit the repository defaults. An explicit `--first-pass ''`
+   skips the preliminary review. If the selected model requires a missing credential, the job pauses.
+
+   `account list` shows GitHub IDs, provider names, automatic planning and model choices. It does not check
+   vault access or remaining quota. `account add` refuses to overwrite a registration or assign one item
+   to two people in the same repository. To edit an existing entry, use the same JSON format as v1.5 with
+   an optional `models` object as shown below.
 
    ```json
    {
-     "11": {"auto_plan": true, "claude": "<item UUID>", "opencode": "<item UUID>"},
-     "22": {"auto_plan": false, "claude": "<item UUID>"}
+     "22": {
+       "auto_plan": false,
+       "claude": "<item UUID>",
+       "models": {"first": "claude:claude-haiku-5-5", "final": "claude:claude-opus-5-5", "plan": "claude:claude-opus-5-5"}
+     }
    }
    ```
 
-   Replace the example IDs and placeholders. Omit providers the person hasn't authorized. An account with
-   only Claude cannot run an OpenCode first pass. To revoke access, remove the entry on every runner and
-   revoke access to the item. Existing calls can finish.
+   Deploy the same map to every runner before enabling jobs. A model change after reservation pauses the
+   next call. To revoke access, remove the entry on every runner and revoke access to the item. Existing
+   calls can finish.
 4. Provision a private writable `/var/lib/gh-sheriff/<repository-id>/` for model jobs. All runners for this
    repository must share durable storage supporting exclusive file creation and file locks. Back it up.
    Sheriff records the latest paid ownership change and creates one receipt per plan version or review
    pass, head, merge base and plan. After an interrupted call, reconcile the receipt with the provider before
    clearing that specific operation for a retry. Keep the ownership history.
-5. Check the [planning rules](README.md#planning), including trusted authors. Set the repository variable
-   `SHERIFF_PERSONAL=on` only after verifying the setup. Use `gh sheriff doctor` for workflow checks.
-   It cannot inspect the runner's local files or vault. Remove repository provider secrets from the review
+5. Check the [planning rules](README.md#planning), including trusted authors. For a migration, set
+   `SHERIFF_PERSONAL=on` only after verifying the setup. New personal installations already have this setting.
+   Use `gh sheriff doctor` for workflow checks. It cannot inspect the runner's local files or vault. Remove repository provider secrets from the review
    environment after cutover to prevent accidental reuse if the switch is later removed.
 
 ## How ownership changes

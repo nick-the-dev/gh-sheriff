@@ -22,7 +22,7 @@ accounts = plan.accounts
 HEAD = "a" * 40
 BASE = "b" * 40
 REF = "11111111-2222-3333-4444-555555555555"
-POLICY = {"11": {"auto_plan": True, "claude": REF}, "22": {"claude": REF, "opencode": REF}}
+POLICY = {"11": {"auto_plan": True, "claude": REF}, "22": {"claude": REF.replace("1", "2"), "opencode": REF.replace("1", "3")}}
 
 
 def note(user, body, number=1, **fields):
@@ -112,6 +112,7 @@ class Accounts(unittest.TestCase):
 
     def test_plan_reservation_to_artifact_binds_author_and_prevents_replay(self):
         issue = dict(task(), author="alex", author_bot=False)
+        accounts.policy.return_value = {"11": dict(POLICY["11"], models={"plan": "claude:planner"})}
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(accounts, "STATE", pathlib.Path(folder)), \
                 mock.patch.dict(os.environ, {"GH_ACTOR_LOGIN": "gate[bot]"}), mock.patch.object(plan, "read_issue", return_value=issue), \
                 mock.patch.object(plan, "make_role", return_value=lambda login: "maintain"), \
@@ -130,6 +131,7 @@ class Accounts(unittest.TestCase):
             self.assertEqual(plan.main(args), 0)
             result = json.loads(path.read_text())
             self.assertTrue(result["ok"])
+            self.assertEqual(call.call_args.args[0], ("claude", "planner"))
             self.assertEqual(plan.usage_of(plan.plan_comment(result))["usage"]["payer_id"], 11)
             self.assertEqual(plan.main(args), 0)
             self.assertIn("already started", json.loads(path.read_text())["failure"])
@@ -139,6 +141,8 @@ class Accounts(unittest.TestCase):
         view = {"state": "OPEN", "headRefOid": HEAD, "baseRefName": "main", "isDraft": False,
                 "title": "Fix (ABC)", "author": {"databaseId": 22}, "closingIssuesReferences": {
                     "nodes": [{"repository": {"nameWithOwner": "o/r"}, "number": 7}], "totalCount": 1}}
+        api_mock_body = []
+
         def api(args):
             if args[0] == "pr":
                 return view
@@ -149,6 +153,7 @@ class Accounts(unittest.TestCase):
             if "/check-runs" in args[1]:
                 return {"check_runs": []}
             self.assertEqual(args[2], "POST")
+            api_mock_body.append(args[-1])
             return {"id": 9}
 
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(review.accounts, "STATE", pathlib.Path(folder)), \
@@ -160,16 +165,47 @@ class Accounts(unittest.TestCase):
                 mock.patch.object(review.reviewers, "run") as call:
             (pathlib.Path(folder) / "42").mkdir()
             call.return_value = {"provider": "fixture", "model": "fixture", "usage": {}, "text": "VERDICT: CLEAN"}
-            common = ["--pr", "9", "--first-pass", "opencode:cheap"]
+            review.accounts.policy.return_value = {"22": dict(POLICY["22"], models={"first": "claude:small", "final": "claude:large"})}
+            common = ["--pr", "9"]
             self.assertEqual(review.main(["reserve", "--default-branch", "main", *common]), 0)
             counts = output.call_args.kwargs["counts"]
+            self.assertIn("plan=first", api_mock_body[0])
             path = pathlib.Path(folder) / "review.json"
             self.assertEqual(review.main(["run", *common, "--head", HEAD, "--base", BASE, "--workdir", folder,
                                           "--prompt", str(ROOT / "prompts/review.md"), "--checkout", folder,
                                           "--out", str(path), "--counts", counts]), 0)
             result = json.loads(path.read_text())
             self.assertEqual([row["usage"]["payer_id"] for row in result["usage"]], [22, 22])
-            self.assertEqual(call.call_count, 2)
+            self.assertEqual([item.args[0] for item in call.call_args_list], [("claude", "small"), ("claude", "large")])
+
+    def test_handoff_selects_personal_models_and_keeps_repository_defaults(self):
+        rows = {"11": {"auto_plan": True, "models": {"first": "opencode:cheap", "plan": "claude:planner"}},
+                "22": {"models": {"first": "claude:small", "final": "claude:large"}}}
+        with mock.patch.object(accounts, "policy", return_value=rows):
+            author = accounts.resolve(task())
+            owner = accounts.resolve(task(note(22, "/sheriff accept")))
+            defaults = mock.Mock(first_pass="opencode:default", final="claude:default")
+            self.assertEqual(accounts.model(author, "plan", ("claude", "default")), ("claude", "planner"))
+            self.assertEqual(review.review_models(defaults, {"account": author}), (("opencode", "cheap"), ("claude", "default")))
+            self.assertEqual(review.review_models(defaults, {"account": owner}), (("claude", "small"), ("claude", "large")))
+            self.assertEqual(review.review_models(defaults, {}), (("opencode", "default"), ("claude", "default")))
+            rows["22"]["models"] = {"first": ""}
+            binding = accounts.resolve(task(note(22, "/sheriff accept")))
+            self.assertEqual(review.review_models(defaults, {"account": binding}), (None, ("claude", "default")))
+
+    def test_changed_personal_model_stops_before_reading_any_key(self):
+        with mock.patch.object(accounts, "policy", return_value={"11": {"auto_plan": True, "models": {"plan": "claude:small"}}}):
+            binding = accounts.resolve(task())
+        with mock.patch.object(accounts, "credential") as fetch, self.assertRaises(accounts.Paused):
+            invoke = accounts.runner(plan.reviewers, binding, lambda: accounts.resolve(task()), lambda: "plan-7-1")
+            invoke(("claude", "small"), "prompt", ".")
+        fetch.assert_not_called()
+
+    def test_reject_broken_account_map_before_spending(self):
+        for row in [{"models": {"first": None}}, {"models": {"final": ""}}, {"models": {"unknown": "claude:model"}},
+                    {"models": {"plan": "invalid"}}, {"claude": REF}, {"opencode": REF}]:
+            with self.assertRaises(accounts.Paused):
+                accounts.validate({"11": {"claude": REF}, "22": row})
 
     def test_graphql_uses_user_identity_only(self):
         raw = {"number": 7, "state": "OPEN", "author": {"__typename": "User", "databaseId": 11},

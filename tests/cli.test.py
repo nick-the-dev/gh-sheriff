@@ -912,6 +912,130 @@ class UpdateCommandTests(unittest.TestCase):
         self.assertEqual(seen, [True, False])
 
 
+class PersonalInstallTests(unittest.TestCase):
+    def exercise(self, command, variables, *flags):
+        steps = {name: mock.Mock(return_value=(42, None) if name == "ensure_gate_app" else set()) for name in
+                 ("ensure_environment", "ensure_gate_app", "ensure_installed", "ensure_secrets", "ensure_merges",
+                  "ensure_trigger_files", "ensure_auto_merge", "first_run", "ensure_ruleset", "turn_on_work_state")}
+        steps["turn_on_work_state"].return_value = True
+        info = dict(repo="o/r", owner="o", kind="Organization", branch="main", id=42, admin=True)
+        output = io.StringIO()
+        with mock.patch.multiple(cli, **steps, repo_info=lambda repo: info,
+                                 repo_variable=lambda repo, name: variables.get(name, ""), update_pin=lambda info, choice: "",
+                                 ensure_planning=lambda *args: {"CLAUDE_CODE_OAUTH_TOKEN"},
+                                 gh=mock.Mock(side_effect=AssertionError("unexpected network call")),
+                                 set_variable=lambda repo, name, value: variables.update({name: value})), \
+                mock.patch("sys.stdout", output):
+            code = cli.main([command, "--repo", "o/r", "--first-pass", "opencode:cheap", *flags])
+        return code, steps, output.getvalue()
+
+    def test_personal_install_skips_provider_setup_and_survives_reinstall_and_models(self):
+        variables = {}
+        for command, flags in [("install", ["--personal"]), ("install", []), ("models", [])]:
+            with self.subTest(command=command, flags=flags):
+                code, steps, message = self.exercise(command, variables, *flags)
+                self.assertEqual(code, 0)
+                self.assertEqual(variables["SHERIFF_PERSONAL"], "on")
+                self.assertEqual(variables["SHERIFF_FIRST_PASS"], "opencode:cheap")
+                self.assertEqual(variables["SHERIFF_REVIEW_MODEL"], cli.DEFAULT_FINAL)
+                steps["ensure_secrets"].assert_not_called()
+                self.assertIn("SHERIFF_RUNS_ON", message)
+                if command == "install":
+                    steps["ensure_gate_app"].assert_called_once()
+                    steps["first_run"].assert_called_once()
+                    self.assertIn("account add --repo-id 42", message)
+
+    def test_repository_billing_still_installs_both_provider_secrets(self):
+        for command in ["install", "models"]:
+            code, steps, _ = self.exercise(command, {})
+            self.assertEqual(code, 0)
+            self.assertEqual(steps["ensure_secrets"].call_args.args[1], ["CLAUDE_CODE_OAUTH_TOKEN", "OPENCODE_API_KEY"])
+
+    def test_invalid_mode_and_personal_rotation_rejected_before_writes(self):
+        for command, mode, flags in [("install", "maybe", []), ("install", "", ["--personal", "--rotate-secrets"]),
+                                     ("models", "on", ["--rotate-secrets"])]:
+            variables = {"SHERIFF_PERSONAL": mode}
+            code, steps, _ = self.exercise(command, variables, *flags)
+            self.assertEqual(code, 1)
+            self.assertEqual(variables, {"SHERIFF_PERSONAL": mode})
+            steps["ensure_environment"].assert_not_called()
+            steps["ensure_secrets"].assert_not_called()
+
+    def test_billing_read_errors_do_not_select_repository_credentials(self):
+        with mock.patch.object(cli, "gh_json", side_effect=cli.SheriffError("unable to read variables")), self.assertRaises(cli.SheriffError):
+            cli.repo_variable("o/r", "SHERIFF_PERSONAL")
+        pages = [{"variables": []}, {"variables": [{"name": "SHERIFF_PERSONAL", "value": "on"}]}]
+        with mock.patch.object(cli, "gh_json", return_value=pages):
+            self.assertEqual(cli.repo_variable("o/r", "SHERIFF_PERSONAL"), "on")
+
+    def test_upgrade_an_old_workflow_before_switching_billing(self):
+        variables = {"SHERIFF_APP_SLUG": "o-sheriff"}
+        with mock.patch.object(cli, "installed_pin", return_value=""), mock.patch.object(cli, "trigger_files_current", return_value=False):
+            code, steps, message = self.exercise("install", variables, "--personal")
+        self.assertEqual(code, 1)
+        self.assertIn("gh sheriff update", message)
+        self.assertNotIn("SHERIFF_PERSONAL", variables)
+        steps["ensure_environment"].assert_not_called()
+
+    def test_personal_dry_run_changes_nothing(self):
+        out = io.StringIO()
+        self.addCleanup(setattr, cli, "DRY_RUN", False)
+        with mock.patch.object(cli, "DRY_RUN", True), mock.patch.object(cli, "repo_variable", return_value=""), \
+                mock.patch.object(cli, "gh") as run, mock.patch("sys.stdout", out):
+            args = mock.Mock(personal=True, rotate_secrets=False)
+            self.assertTrue(cli.personal_mode({"repo": "o/r"}, args, new=True))
+            self.assertIn("would set SHERIFF_PERSONAL", out.getvalue())
+            run.assert_not_called()
+
+
+class AccountCommandTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = pathlib.Path(folder.name)
+        patch = mock.patch.object(cli.PLAN.accounts, "CONFIG", self.root)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.ref = "11111111-2222-3333-4444-555555555555"
+
+    def account(self, *args, status=0):
+        out = io.StringIO()
+        with mock.patch("sys.stdout", out), mock.patch.object(cli.subprocess, "run", side_effect=AssertionError("unexpected vault call")):
+            code = cli.main(["account", *args])
+        self.assertEqual(code, status, out.getvalue())
+        self.assertNotIn(self.ref, out.getvalue())
+        return out.getvalue()
+
+    def test_add_and_inspect_accounts_per_repository(self):
+        for repo in ["42", "43"]:
+            self.account("add", "--repo-id", repo, "--user-id", "11", "--claude-item", self.ref,
+                         "--first-pass", "", "--plan-model", "claude:planner", "--review-model", "claude:final",
+                         *(["--auto-plan"] if repo == "42" else []))
+            data = json.loads((self.root / (repo + ".json")).read_text())
+            self.assertEqual(data["11"]["auto_plan"], repo == "42")
+            self.assertEqual(data["11"]["claude"], self.ref)
+            text = self.account("list", "--repo-id", repo)
+            self.assertIn("providers=claude", text)
+            self.assertIn("plan=claude:planner first=off final=claude:final", text)
+
+    def test_add_preserves_existing_mapping_and_rejects_shared_or_invalid_items(self):
+        add = ["add", "--repo-id", "42", "--user-id"]
+        self.account(*add, "11", "--claude-item", self.ref)
+        path = self.root / "42.json"
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        path.chmod(0o640)
+        original = path.read_bytes()
+        for user, item, flags in [("11", self.ref, []), ("22", self.ref, []), ("22", "invalid", []),
+                                  ("22", self.ref, ["--first-pass", "opencode:cheap"]), ("22", self.ref, ["--review-model", ""]),
+                                  ("22", self.ref, ["--plan-model", "bogus:model"]), ("../33", self.ref, [])]:
+            self.account(*add, user, "--claude-item", item, *flags, status=1)
+            self.assertEqual(path.read_bytes(), original)
+        self.account("list", "--repo-id", "../42", status=1)
+        self.account(*add, "22", "--claude-item", self.ref.replace("1", "2"))
+        self.assertEqual(set(json.loads(path.read_text())), {"11", "22"})
+        self.assertEqual(path.stat().st_mode & 0o777, 0o640)
+
+
 class InstallWorkStateTests(unittest.TestCase):
     def test_a_rerun_never_turns_work_state_on_for_an_existing_install(self):
         for variables, expected in (({"SHERIFF_APP_SLUG": "o-sheriff"}, []), ({"SHERIFF_APP_SLUG": "o-sheriff", "SHERIFF_WORK_STATE": "on"}, [None]), ({}, [None])):

@@ -6,6 +6,10 @@ import re
 import subprocess
 import tempfile
 
+CONFIG = pathlib.Path("/etc/gh-sheriff")
+ITEM = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
+MODEL = re.compile(r"(claude|opencode):[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}")
+PROVIDERS = ("claude", "opencode")
 STATE = pathlib.Path("/var/lib/gh-sheriff")
 
 
@@ -27,16 +31,125 @@ def repository():
     return value
 
 
-def policy():
-    path = pathlib.Path("/etc/gh-sheriff") / (repository() + ".json")
+def config_path(repo_id):
+    if not re.fullmatch("[1-9][0-9]*", repo_id):
+        raise Paused("expected a numeric GitHub repository ID")
+    return CONFIG / (repo_id + ".json")
+
+
+def validate(data):
+    if not isinstance(data, dict):
+        raise Paused("invalid personal account configuration")
+    owners = {}
+    for user, row in data.items():
+        if not re.fullmatch("[1-9][0-9]*", user) or not isinstance(row, dict):
+            raise Paused("invalid personal account configuration")
+        models = row.get("models", {})
+        if not isinstance(models, dict) or any(
+                stage not in ("plan", "first", "final") or not isinstance(value, str)
+                or not (stage == "first" and value == "" or MODEL.fullmatch(value))
+                for stage, value in models.items()):
+            raise Paused("invalid personal model for user " + user + ". Use provider:model")
+        for provider in PROVIDERS:
+            if provider not in row:
+                continue
+            ref = row[provider]
+            if not isinstance(ref, str) or not ITEM.fullmatch(ref):
+                raise Paused("expected a vault item UUID for " + provider + " for user " + user)
+            if owners.setdefault(ref, user) != user:
+                raise Paused("a vault item cannot be shared between collaborators")
+
+
+def load_policy(path):
     try:
         data = json.loads(path.read_text())
     except (OSError, ValueError):
         raise Paused("personal accounts unavailable for this repository") from None
-    if not isinstance(data, dict) or not all(re.fullmatch("[1-9][0-9]*", key) and isinstance(row, dict)
-                                             for key, row in data.items()):
-        raise Paused("invalid personal account configuration")
+    validate(data)
     return data
+
+
+def policy():
+    return load_policy(config_path(repository()))
+
+
+def add_commands(parser):
+    commands = parser.add_subparsers(dest="action", required=True)
+    add = commands.add_parser("add", help="register one consenting collaborator, using vault item UUIDs only")
+    show = commands.add_parser("list", help="show enrolled GitHub IDs, providers and models without reading secrets")
+    for command in (add, show):
+        command.add_argument("--repo-id", required=True, help="numeric GitHub repository ID")
+    add.add_argument("--user-id", required=True, help="numeric GitHub ID of the individual payer")
+    for provider in PROVIDERS:
+        add.add_argument("--" + provider + "-item", metavar="UUID", help="vault login item UUID for " + provider)
+    add.add_argument("--auto-plan", action="store_true", help="authorize automatic planning of this person's issues")
+    add.add_argument("--plan-model", help="planner as provider:model")
+    add.add_argument("--first-pass", help="first reviewer as provider:model, or '' to skip")
+    add.add_argument("--review-model", help="final reviewer as provider:model")
+
+
+def enroll(path, args):
+    import fcntl
+    user = args.user_id
+    if not re.fullmatch("[1-9][0-9]*", user):
+        raise Paused("expected a numeric GitHub user ID")
+    row = {p: getattr(args, p + "_item") for p in PROVIDERS if getattr(args, p + "_item") is not None}
+    if not row:
+        raise Paused("supply at least one provider item UUID")
+    row["auto_plan"] = args.auto_plan
+    models = {"plan": args.plan_model, "first": args.first_pass, "final": args.review_model}
+    row["models"] = {k: v for k, v in models.items() if v is not None}
+    validate({user: row})
+    for spec in row["models"].values():
+        if spec and spec.split(":")[0] not in row:
+            raise Paused("missing provider item for " + spec.split(":")[0])
+    try:
+        # Keep the lock across the read and atomic replacement, even on first enrollment.
+        with path.with_suffix(".lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            previous = path.stat() if path.exists() else None
+            data = load_policy(path) if previous else {}
+            if user in data:
+                raise Paused("user is already enrolled. Edit the existing runner entry to change it")
+            data[user] = row
+            validate(data)
+            # Preserve the runner's read access when the operator replaces an existing map.
+            with tempfile.TemporaryDirectory(dir=path.parent) as directory:
+                temp = pathlib.Path(directory) / path.name
+                temp.write_text(json.dumps(data, indent=2) + "\n")
+                if previous:
+                    os.chown(temp, previous.st_uid, previous.st_gid)
+                temp.chmod(previous.st_mode & 0o777 if previous else 0o600)
+                temp.replace(path)
+    except OSError:
+        raise Paused("cannot write the runner map. Check permissions on " + str(path.parent)) from None
+
+
+def run_cli(args):
+    path = config_path(args.repo_id)
+    if args.action == "add":
+        enroll(path, args)
+        print("Registered user " + args.user_id + " for repository " + args.repo_id)
+        return 0
+    data = load_policy(path)
+    print("Repository " + args.repo_id + " has " + str(len(data)) + " accounts. References only, no vault or provider calls.")
+    for user, row in sorted(data.items()):
+        providers = ",".join(p for p in PROVIDERS if row.get(p)) or "none"
+        models = row.get("models", {})
+        choices = " ".join(stage + "=" + (models.get(stage, "default") or "off") for stage in ("plan", "first", "final"))
+        print(user, "providers=" + providers, "auto-plan=" + ("on" if row.get("auto_plan") is True else "off"), choices)
+    return 0
+
+
+def model(binding, stage, default):
+    if not binding or stage not in binding.get("models", {}):
+        return default
+    value = binding["models"][stage]
+    if stage == "first" and value == "":
+        return None
+    if not isinstance(value, str) or not MODEL.fullmatch(value):
+        raise Paused("invalid personal model")
+    return tuple(value.split(":", 1))
 
 
 def command(comments, text):
@@ -68,13 +181,16 @@ def resolve(issue, pr=0, head="", pr_author=None):
                 raise Paused("the owner must confirm this PR head on the task with `" + approval + "`")
     elif not accepted and not sponsor and account.get("auto_plan") is not True:
         raise Paused("the issue author has not enabled automatic planning")
-    return {"repository": repository(), "issue": issue["number"], "payer": payer,
-            "acceptance": (accepted or sponsor or {}).get("id", 0)}
+    binding = {"repository": repository(), "issue": issue["number"], "payer": payer,
+               "acceptance": (accepted or sponsor or {}).get("id", 0)}
+    if account.get("models"):
+        binding["models"] = account["models"]
+    return binding
 
 
 def credential(binding, provider):
     ref = policy().get(str(binding["payer"]), {}).get(provider)
-    if not isinstance(ref, str) or not re.fullmatch("[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", ref):
+    if not isinstance(ref, str) or not ITEM.fullmatch(ref):
         raise Paused("no personal " + provider + " credential for this account")
     # Use a dedicated, unlocked Vaultwarden service account on an isolated runner.
     # Sync before every read so a revoked item cannot be recovered from a stale cache.
