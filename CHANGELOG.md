@@ -7,6 +7,22 @@ release is made.
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-15
+
+### Added
+
+- `gh sheriff install --personal` installs without repository AI credentials. Reinstalls and model changes
+  preserve individual billing.
+- `gh sheriff account add` and `account list` register and inspect collaborators on trusted runners.
+  Each payer can use their own planner, preliminary reviewer and final reviewer.
+
+### Upgrading
+
+- Upgrade the CLI for the new commands. Existing repository billing stays unchanged. On the v1.5 workflow,
+  update pinned actions to v1.6.0 before using model overrides. Runners using `@v1` pick them up on release.
+- Check individual account maps for vault item UUIDs shared between different users of one repository.
+  Sheriff now pauses these configurations until each person has a separate item.
+
 ## [1.5.1] - 2026-12-15
 
 ### Fixed
@@ -175,7 +191,8 @@ First versioned release. Sheriff is in beta: behaviour, settings and messages ca
   a person set is never changed.
 - Plans and reviews are written in plain language.
 
-[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.5.1...HEAD
+[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.6.0...HEAD
+[1.6.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.5.1...v1.6.0
 [1.5.1]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.3.0...v1.4.0

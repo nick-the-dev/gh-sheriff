@@ -31,8 +31,8 @@ REVIEWERS_SPEC = importlib.util.spec_from_file_location("sheriff_reviewers", HOM
 REVIEWERS = importlib.util.module_from_spec(REVIEWERS_SPEC)
 REVIEWERS_SPEC.loader.exec_module(REVIEWERS)
 DEFAULT_FINAL = "claude:claude-opus-5-5"
-FIRST_PASS_CHOICES = (("none", ""), ("OpenCode (your OpenCode Go or Zen key)", "opencode:opencode-go/deepseek-v4.1-flash"),
-                      ("a cheaper Claude model on your Claude token", "claude:claude-haiku-5-5"))
+FIRST_PASS_CHOICES = (("none", ""), ("OpenCode Go or Zen", "opencode:opencode-go/deepseek-v4.1-flash"),
+                      ("a cheaper Claude model", "claude:claude-haiku-5-5"))
 SECRET_PROMPTS = {"CLAUDE_CODE_OAUTH_TOKEN": ("Claude Code OAuth token (run 'claude setup-token' in another terminal)", "sk-ant-"),
                   "OPENCODE_API_KEY": ("OpenCode API key (OpenCode console, API keys)", "")}
 SPEC = importlib.util.spec_from_file_location("app_token", HOME / "scripts" / "app-token.py")
@@ -407,6 +407,12 @@ def flat_pages(pages):
 
 
 def repo_variable(repo, name):
+    if name == "SHERIFF_PERSONAL":
+        # A failed read must never look like permission to use shared keys.
+        pages = gh_json(["api", "--paginate", "--slurp", "repos/" + repo + "/actions/variables?per_page=100"])
+        if not pages or not all(isinstance(page, dict) and isinstance(page.get("variables"), list) for page in pages):
+            raise SheriffError("could not determine SHERIFF_PERSONAL")
+        return next((row["value"] for page in pages for row in page["variables"] if row["name"] == name), "")
     out = subprocess.run(["gh", "variable", "get", name, "--repo", repo], capture_output=True, text=True, check=False)
     return out.stdout.strip() if out.returncode == 0 else ""
 
@@ -471,7 +477,7 @@ def ensure_secrets(info, names, rotate=False):
 
 
 RELEASE = "v1"
-VERSION = "1.5.1"
+VERSION = "1.6.0"
 SHERIFF_REPO = "nick-the-dev/gh-sheriff"
 FOLLOW_REF = re.compile(r"(nick-the-dev/gh-sheriff/actions/[a-z-]+)@v1 # zizmor: ignore\[unpinned-uses\][^\n]*")
 PINNED_REF = re.compile(r"nick-the-dev/gh-sheriff/actions/[a-z-]+@(v\d+\.\d+\.\d+)")
@@ -1288,12 +1294,33 @@ def ensure_merges(info, choice, new_install):
         say(line)
 
 
+def personal_mode(info, args, new=False):
+    repo = info["repo"]
+    current = repo_variable(repo, "SHERIFF_PERSONAL").lower()
+    if current not in ("", "off", "on"):
+        raise SheriffError("SHERIFF_PERSONAL must be on or off")
+    if current != "on" and not getattr(args, "personal", False):
+        return False
+    if args.rotate_secrets:
+        raise SheriffError("personal accounts use individual vault items. Rotate them in the vault instead")
+    if current != "on":
+        # Older workflows pass shared keys to jobs even when the variable is on.
+        if not new and not trigger_files_current(info, installed_pin(info)):
+            raise SheriffError("run gh sheriff update and merge the workflow changes before switching to individual accounts")
+        set_variable(repo, "SHERIFF_PERSONAL", "on")
+    say("--  personal accounts: skipping repository AI credentials. Models below are defaults.")
+    if not repo_variable(repo, "SHERIFF_RUNS_ON"):
+        say("!!  set SHERIFF_RUNS_ON to an isolated runner before onboarding. Plans and reviews wait for personal accounts.")
+    return True
+
+
 def install(args):
     info = repo_info(resolve_repo(args.repo))
     new = not repo_variable(info["repo"], "SHERIFF_APP_SLUG")
     if not info["admin"]:
         raise SheriffError("installing Sheriff needs admin rights on " + info["repo"])
     say("Sheriff for " + info["repo"] + " (" + ("organisation" if info["kind"] == "Organization" else "personal account") + ", default branch " + info["branch"] + ")")
+    personal = personal_mode(info, args, new)
     interactive = sys.stdin.isatty() and not args.yes and not DRY_RUN
     ensure_environment(info)
     ensure_environment(info, REVIEW_ENVIRONMENT)
@@ -1307,8 +1334,9 @@ def install(args):
         if not DRY_RUN:
             raise
         say("would wait until the App can reach " + info["repo"] + ": " + str(exc))
-    ensure_secrets(info, sorted(set(choose_reviewers(info, args.first_pass, args.review_model, interactive)) | ensure_planning(info, args.plan, new)),
-                   args.rotate_secrets)
+    needed = set(choose_reviewers(info, args.first_pass, args.review_model, interactive)) | ensure_planning(info, args.plan, new)
+    if not personal:
+        ensure_secrets(info, sorted(needed), args.rotate_secrets)
     ensure_merges(info, args.merges, new)
     pin = update_pin(info, args.updates)
     if args.no_files and not trigger_files_current(info, pin):
@@ -1328,6 +1356,10 @@ def install(args):
         say("--  work state stays off" + ("" if args.no_work_state else " on this existing install: gh sheriff update --work-state on turns it on"))
         no_effect(args.project_name)
     set_variable(info["repo"], "SHERIFF_APP_SLUG", slug_for(info["owner"]))
+    if personal:
+        say("--  configure individual accounts on the trusted runner with gh sheriff account add --repo-id " + str(info["id"]))
+        say("Dry run done: nothing was changed." if DRY_RUN else "Done. Unenrolled tasks pause and can block merging.")
+        return
     say("Dry run done: nothing was changed." if DRY_RUN else
         "Done. Every new pull request head is now reviewed by Sheriff, and GitHub merges only what Sheriff marks green.")
 
@@ -1384,7 +1416,8 @@ def doctor(args):
     review_present = env_secret_names(repo, REVIEW_ENVIRONMENT)
     personal = repo_variable(repo, "SHERIFF_PERSONAL").lower()
     if personal == "on":
-        say("--  personal mode: verify the runner account map, usage directory and Vaultwarden access on the runner")
+        say("--  personal accounts: run gh sheriff account list --repo-id " + str(info["id"]) + " on the runner")
+        say("--  verify the usage directory and Vaultwarden access separately")
         if not repo_variable(repo, "SHERIFF_RUNS_ON"):
             problems.append("personal mode requires an isolated Sheriff runner (SHERIFF_RUNS_ON)")
     elif personal not in ("", "off"):
@@ -1455,9 +1488,12 @@ def doctor(args):
 
 def models(args):
     info = repo_info(resolve_repo(args.repo))
+    personal = personal_mode(info, args)
     ensure_environment(info, REVIEW_ENVIRONMENT)
     interactive = sys.stdin.isatty() and args.first_pass is None and args.review_model is None
-    ensure_secrets(info, choose_reviewers(info, args.first_pass, args.review_model, interactive), args.rotate_secrets)
+    needed = choose_reviewers(info, args.first_pass, args.review_model, interactive)
+    if not personal:
+        ensure_secrets(info, needed, args.rotate_secrets)
     return 0
 
 
@@ -1538,6 +1574,7 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="command", required=True)
     install_parser = sub.add_parser("install", help="set Sheriff up on a repository (safe to run again)")
     install_parser.add_argument("--repo", help="owner/name (default: the repository in the current folder)")
+    install_parser.add_argument("--personal", action="store_true", help="use each task payer's account, without repository AI keys")
     install_parser.add_argument("--yes", action="store_true", help="apply the ruleset without asking")
     install_parser.add_argument("--new-key", action="store_true", help="store a fresh gate App key even if one is set")
     install_parser.add_argument("--rotate-secrets", action="store_true", help="replace the stored reviewer keys")
@@ -1571,6 +1608,7 @@ def main(argv=None):
     doctor_parser.add_argument("--repo", help="owner/name (default: the repository in the current folder)")
     doctor_parser.add_argument("--no-work-state", action="store_true", help="do not check the issue fields and the project board")
     doctor_parser.add_argument("--project-name", help="title of the repository's project board (default: SHERIFF_PROJECT, else the repository's name plus ' work')")
+    PLAN.accounts.add_commands(sub.add_parser("account", help="manage individual accounts on a trusted Linux runner"))
     task_parser = sub.add_parser("task", help="record work as issues whose Stage follows pull requests and releases")
     WORK.add_commands(task_parser)
     args = parser.parse_args(argv)
@@ -1581,10 +1619,12 @@ def main(argv=None):
         if args.command in ("install", "update"):
             {"install": install, "update": update}[args.command](args)
             return 0
+        if args.command == "account":
+            return PLAN.accounts.run_cli(args)
         if args.command == "task":
             return WORK.run_cli(args)
         return {"models": models, "stats": stats, "doctor": doctor}[args.command](args)
-    except SheriffError as exc:
+    except (SheriffError, PLAN.accounts.Paused, REVIEWERS.ReviewerError) as exc:
         say("!!  " + str(exc))
         return 1
     except KeyboardInterrupt:

@@ -41,6 +41,11 @@ cd your-repo
 gh sheriff install
 ```
 
+For a team where each person pays for their own tasks, use `gh sheriff install --personal`.
+No AI key is needed during installation. The issue creator can opt into paying for planning. Once
+someone accepts a task, their account covers replans and reviews. See [setting up individual accounts](COLLABORATION.md#runner-setup)
+before turning on required checks, since a task without an authorized payer cannot pass review.
+
 ## From issue to production
 
 Suppose you open a GitHub issue asking for a CSV export of transaction history. Once you've set up a
@@ -129,7 +134,8 @@ gives no free retry.
 - Admin rights on the repository.
 - [GitHub CLI](https://cli.github.com), logged in.
 - Python 3.9 or newer.
-- A Claude subscription, and optionally an OpenCode Go or Zen key ([Reviewers](#reviewers)).
+- For repository billing, a Claude subscription and optionally an OpenCode Go or Zen key ([Reviewers](#reviewers)).
+  For individual billing, an isolated Linux runner with access to authorized credentials before the first AI job.
 - Runners: Sheriff runs on every pull request event, by default on GitHub-hosted runners, which bill Actions minutes on
   private repositories. Plan for self-hosted ones ([Runners and Actions minutes](#runners-and-actions-minutes)).
 
@@ -149,7 +155,8 @@ make. A repository that already has Sheriff takes new releases with [`gh sheriff
 1. Creates two environments only the default branch can use: `sheriff` (the GitHub App key) and `sheriff-review`
    (the reviewer keys).
 2. Creates a GitHub App for your account (one click in the browser). Only this App can post `Review` and `Merge gate`.
-3. Asks which reviewers to use and stores their keys. A new install also turns planning on (`--plan off` skips it) and
+3. Asks which reviewers to use. By default, it stores their keys in `sheriff-review`. With `--personal`, it sets
+   `SHERIFF_PERSONAL=on` and skips AI keys. Reinstalling and `gh sheriff models` respect that setting. A new install also turns planning on (`--plan off` skips it) and
    sets `SHERIFF_PLAN_SINCE`; if the App cannot post plans yet, planning stays off and `install` prints how to grant
    the permission. A new install merges one pull request per deploy; `--merges bundle` batches them ([Merges](#merges)).
 4. Opens a pull request adding `.github/workflows/sheriff.yml` and `sheriff-relay.yml`, which Sheriff reviews and which
@@ -399,7 +406,7 @@ same work. Your deploy workflow ships the merge. For tasks requiring a live chec
 still needs to [verify the result in production](#tracking-work-with-issues-and-projects).
 
 **Who pays?** Each scheduled run uses the AI account configured in T3 Code, even when it only checks for work.
-Sheriff's plans and reviews use the [repository's credentials](#reviewers) regardless of who claimed the issue.
+By default, Sheriff's plans and reviews use the [repository's credentials](#reviewers).
 The example above lets workers pick up any matching issue. For [multiple collaborators](COLLABORATION.md),
 use `task status --mine --json` and `task claim <ID> --mine` with a personal GitHub login to pick up your
 own or explicitly accepted tasks. Enabling [personal accounts](COLLABORATION.md#runner-setup) separately
@@ -430,10 +437,12 @@ cost, and exits with an error when the share of tokens without cache reads is ab
 
 | Command | Description |
 |---|---|
-| `gh sheriff install` | Set up a repository. Flags: `--repo`, `--first-pass`, `--review-model`, `--plan on\|off`, `--merges serial\|bundle`, `--no-work-state`, `--project-name`, `--no-files`, `--no-browser`, `--dry-run`, `--new-key` (store a fresh App key), `--rotate-secrets` (replace reviewer keys), `--updates auto\|pinned`, `--yes` |
+| `gh sheriff install` | Set up a repository. Flags: `--repo`, `--personal`, `--first-pass`, `--review-model`, `--plan on\|off`, `--merges serial\|bundle`, `--no-work-state`, `--project-name`, `--no-files`, `--no-browser`, `--dry-run`, `--new-key` (store a fresh App key), `--rotate-secrets` (replace reviewer keys), `--updates auto\|pinned`, `--yes` |
 | `gh sheriff update` | Bring an existing install to this release, keeping every setting you chose. Flags: `--repo`, `--dry-run`, `--work-state on\|off`, `--project-name` |
 | `gh sheriff doctor` | Check the setup and print what to fix. Flags: `--repo`, `--no-work-state`, `--project-name` |
 | `gh sheriff models` | Choose the cheap and the smart reviewer. Flags: `--repo`, `--first-pass`, `--review-model`, `--rotate-secrets` |
+| `gh sheriff account add` | [Register a collaborator](COLLABORATION.md#runner-setup) in the trusted runner's repository map using numeric IDs and vault item references |
+| `gh sheriff account list --repo-id ID` | Show local enrollment, automatic planning, providers and model choices without reading credentials |
 | `gh sheriff stats` | Show review and plan usage and cost. Flags: `--repo`, `--prs` (default 50), `--limit` (default 10) |
 | `gh sheriff task new "<title>"` | Create a task issue at Stage Candidate and add it to the board. Flags: `--id`, `--type`, `--verify` (default Live check), `--body-file`, `--project`, `--blocked-by <ID>` and `--blocks <ID>` (repeatable) |
 | `gh sheriff task show <ID>` | Print one task as JSON, with the same fields as `status --json` |
@@ -454,6 +463,7 @@ All settings are optional repository variables.
 
 | Variable | Default | Description |
 |---|---|---|
+| `SHERIFF_PERSONAL` | `off` | `on` selects individual accounts. Missing authorization or credentials pause work. The model settings below become defaults for each payer. |
 | `SHERIFF_FIRST_PASS` | none | Cheap reviewer, e.g. `opencode:opencode-go/deepseek-v4.1-flash` |
 | `SHERIFF_REVIEW_MODEL` | `claude:claude-opus-5-5` | Smart model for the final review |
 | `SHERIFF_FIRST_PASS_ROUNDS`, `SHERIFF_REVIEW_ROUNDS` | `3`, `3` | Reviews allowed per pull request |
