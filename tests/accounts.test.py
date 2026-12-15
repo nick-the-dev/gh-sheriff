@@ -193,6 +193,21 @@ class Accounts(unittest.TestCase):
             binding = accounts.resolve(task(note(22, "/sheriff accept")))
             self.assertEqual(review.review_models(defaults, {"account": binding}), (None, ("claude", "default")))
 
+    def test_advisor_requires_opt_in_for_each_stage_and_payer(self):
+        main = ("claude", "claude-opus-5-5")
+        advised = ("claude", "claude-opus-5-5+fable")
+        owner = {"models": {"plan": ":".join(advised)}}
+        accounts.validate({"11": owner})
+        self.assertEqual(accounts.model(None, "plan", advised), advised)
+        self.assertEqual(accounts.model(None, "final", advised), advised)
+        self.assertEqual(accounts.model(None, "first", advised), main)
+        self.assertEqual(accounts.model(owner, "plan", main), advised)
+        self.assertEqual(accounts.model(owner, "final", advised), main)
+        self.assertEqual(accounts.model({"payer": 22}, "plan", advised), main)
+        for stage, spec in [("first", ":".join(advised)), ("final", "opencode:opus+fable"), ("plan", "claude:sonnet+fable")]:
+            with self.assertRaises(accounts.Paused):
+                accounts.validate({"11": {"models": {stage: spec}}})
+
     def test_changed_personal_model_stops_before_reading_any_key(self):
         with mock.patch.object(accounts, "policy", return_value={"11": {"auto_plan": True, "models": {"plan": "claude:small"}}}):
             binding = accounts.resolve(task())

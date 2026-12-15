@@ -13,6 +13,7 @@ import tempfile
 
 CLAUDE_PACKAGE = "@anthropic-ai/claude-code@2.1.330"
 OPENCODE_PACKAGE = "opencode-ai@1.19.5"
+FABLE = "claude-fable-5-2"
 MAX_TURNS = 80
 WEB_MODES = ("search", "allowlist", "any")
 SECRETS = {"claude": "CLAUDE_CODE_OAUTH_TOKEN", "opencode": "OPENCODE_API_KEY"}
@@ -56,14 +57,17 @@ def web_tools(mode, domains):
     return ("WebSearch",) + tuple("WebFetch(domain:" + name + ")" for name in names)
 
 
-def claude_command(model, prompt, turns=MAX_TURNS, web=()):
+def claude_command(model, prompt, turns=MAX_TURNS, web=(), advisor=False):
     web = tuple(item for item in web if item.split("(")[0] in ("WebSearch", "WebFetch"))
     granted = {item.split("(")[0] for item in web}
     denied = [tool for tool in ("Bash", "Write", "Edit", "NotebookEdit", "WebFetch", "WebSearch", "Task") if tool not in granted]
     command = ["npm", "exec", "--yes", "--package=" + CLAUDE_PACKAGE, "--", "claude", "-p", prompt, "--setting-sources", "project", "--model", model,
                "--output-format", "json", "--max-turns", str(turns), "--allowedTools", "Read(./**)", "Grep", "Glob", *web,
                "--disallowedTools", *denied]
-    return command + ["Read(" + path + ")" for path in DENIED_READS]
+    command.extend("Read(" + path + ")" for path in DENIED_READS)
+    if advisor:
+        command.extend(["--advisor", FABLE])
+    return command
 
 
 def claude_result(raw):
@@ -74,7 +78,9 @@ def claude_result(raw):
     if not isinstance(data, dict) or data.get("is_error") or not str(data.get("result") or "").strip():
         raise ReviewerError("Claude Code ended without a result")
     usage = empty_usage()
-    for numbers in (data.get("modelUsage") or {}).values():
+    for model, numbers in (data.get("modelUsage") or {}).items():
+        if model == FABLE:
+            usage["fable_input"] = int(numbers.get("inputTokens") or 0)
         usage["input"] += int(numbers.get("inputTokens") or 0)
         usage["cache_read"] += int(numbers.get("cacheReadInputTokens") or 0)
         usage["cache_write"] += int(numbers.get("cacheCreationInputTokens") or 0)
@@ -137,7 +143,10 @@ def run(spec, prompt, workdir, environ=None, turns=MAX_TURNS, web=()):
     keep = {name: value for name, value in environ.items()
             if name in ("PATH", "HOME", "LANG", "TMPDIR", "RUNNER_TEMP", SECRETS[provider]) or name.startswith("npm_config_")}
     if provider == "claude":
-        command = claude_command(model, prompt, turns, web)
+        advisor = model == "claude-opus-5-5+fable"
+        if advisor:
+            model = "claude-opus-5-5"
+        command = claude_command(model, prompt, turns, web, advisor)
         parse = claude_result
     else:
         home = pathlib.Path(tempfile.mkdtemp(prefix="sheriff-opencode-"))

@@ -9,6 +9,7 @@ import tempfile
 CONFIG = pathlib.Path("/etc/gh-sheriff")
 ITEM = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
 MODEL = re.compile(r"(claude|opencode):[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}")
+ADVISED_OPUS = ("claude", "claude-opus-5-5+fable")
 PROVIDERS = ("claude", "opencode")
 STATE = pathlib.Path("/var/lib/gh-sheriff")
 
@@ -37,6 +38,14 @@ def config_path(repo_id):
     return CONFIG / (repo_id + ".json")
 
 
+def valid_model(stage, value):
+    if stage not in ("plan", "first", "final") or not isinstance(value, str):
+        return False
+    if value == ":".join(ADVISED_OPUS):
+        return stage != "first"
+    return stage == "first" and value == "" or MODEL.fullmatch(value)
+
+
 def validate(data):
     if not isinstance(data, dict):
         raise Paused("invalid personal account configuration")
@@ -45,10 +54,7 @@ def validate(data):
         if not re.fullmatch("[1-9][0-9]*", user) or not isinstance(row, dict):
             raise Paused("invalid personal account configuration")
         models = row.get("models", {})
-        if not isinstance(models, dict) or any(
-                stage not in ("plan", "first", "final") or not isinstance(value, str)
-                or not (stage == "first" and value == "" or MODEL.fullmatch(value))
-                for stage, value in models.items()):
+        if not isinstance(models, dict) or any(not valid_model(stage, value) for stage, value in models.items()):
             raise Paused("invalid personal model for user " + user + ". Use provider:model")
         for provider in PROVIDERS:
             if provider not in row:
@@ -142,12 +148,15 @@ def run_cli(args):
 
 
 def model(binding, stage, default):
-    if not binding or stage not in binding.get("models", {}):
+    if binding is None or stage not in binding.get("models", {}):
+        # A repository can choose the main model, but cannot opt an individual into advisor usage.
+        if default == ADVISED_OPUS and (binding is not None or stage == "first"):
+            return ("claude", "claude-opus-5-5")
         return default
     value = binding["models"][stage]
     if stage == "first" and value == "":
         return None
-    if not isinstance(value, str) or not MODEL.fullmatch(value):
+    if not valid_model(stage, value):
         raise Paused("invalid personal model")
     return tuple(value.split(":", 1))
 
