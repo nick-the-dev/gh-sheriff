@@ -7,6 +7,17 @@ release is made.
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-15
+
+### Fixed
+
+- The relay workflow lists pull request events one per line so installing Sheriff passes
+  Prettier checks at common line widths. All eight events still trigger the relay.
+
+### Upgrading
+
+- Existing workflows keep working. Run `gh sheriff update` to apply the formatting change.
+
 ## [1.8.1] - 2026-12-15
 
 ### Fixed
@@ -224,7 +235,8 @@ First versioned release. Sheriff is in beta: behaviour, settings and messages ca
   a person set is never changed.
 - Plans and reviews are written in plain language.
 
-[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.8.1...HEAD
+[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.9.0...HEAD
+[1.9.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.8.1...v1.9.0
 [1.8.1]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.8.0...v1.8.1
 [1.8.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.6.0...v1.7.0
