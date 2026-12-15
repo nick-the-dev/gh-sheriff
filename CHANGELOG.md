@@ -7,6 +7,13 @@ release is made.
 
 ## [Unreleased]
 
+## [1.5.1] - 2026-12-15
+
+### Fixed
+
+- Sheriff now discards plans and review verdicts if Claude Code or OpenCode exits with an error,
+  even when the process printed a complete result before failing.
+
 ## [1.5.0] - 2026-12-15
 
 ### Added
@@ -168,7 +175,8 @@ First versioned release. Sheriff is in beta: behaviour, settings and messages ca
   a person set is never changed.
 - Plans and reviews are written in plain language.
 
-[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.5.1...HEAD
+[1.5.1]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.2.0...v1.3.0
