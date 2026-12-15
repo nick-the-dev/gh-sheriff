@@ -105,6 +105,14 @@ class TemplatePermissionTests(unittest.TestCase):
     def test_the_relay_holds_no_permissions(self):
         self.assertIn("permissions: {}", (ROOT / "templates/sheriff-relay.yml").read_text())
 
+    def test_relay_keeps_all_pull_request_events_in_a_block_list(self):
+        relay = (ROOT / "templates/sheriff-relay.yml").read_text()
+        events = relay.split("  pull_request:\n", 1)[1].split("  pull_request_review:", 1)[0]
+        self.assertCountEqual(re.findall(r"^      - (\w+)$", events, re.MULTILINE), [
+            "opened", "reopened", "synchronize", "ready_for_review", "edited", "closed",
+            "auto_merge_enabled", "auto_merge_disabled",
+        ])
+
 
 class PlanWiringTests(unittest.TestCase):
     def test_plan_jobs_use_the_default_branch_environments_and_budgets(self):
