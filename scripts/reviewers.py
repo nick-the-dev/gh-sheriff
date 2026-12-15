@@ -107,6 +107,8 @@ def opencode_result(raw):
             continue
         part = event.get("part") or {}
         kind = event.get("type")
+        if kind == "error":
+            raise ReviewerError("OpenCode reported a provider error")
         if kind == "step_start":
             current = []
         elif kind == "text" and not part.get("synthetic") and isinstance(part.get("text"), str):

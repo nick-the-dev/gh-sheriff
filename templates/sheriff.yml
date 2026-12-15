@@ -47,6 +47,9 @@ permissions:
   contents: read
   pull-requests: read
 
+env:
+  SHERIFF_PERSONAL: ${{ vars.SHERIFF_PERSONAL }}
+
 jobs:
   gate:
     name: Sheriff gate
@@ -159,8 +162,8 @@ jobs:
           first-pass: ${{ vars.SHERIFF_FIRST_PASS }}
           first-rounds: ${{ vars.SHERIFF_FIRST_PASS_ROUNDS || '3' }}
           final-rounds: ${{ vars.SHERIFF_REVIEW_ROUNDS || '3' }}
-          claude-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          opencode-key: ${{ secrets.OPENCODE_API_KEY }}
+          claude-token: ${{ (!vars.SHERIFF_PERSONAL || vars.SHERIFF_PERSONAL == 'off') && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
+          opencode-key: ${{ (!vars.SHERIFF_PERSONAL || vars.SHERIFF_PERSONAL == 'off') && secrets.OPENCODE_API_KEY || '' }}
           plan-issue: ${{ needs.reserve.outputs.plan_issue }}
           plan-version: ${{ needs.reserve.outputs.plan_version }}
           plan-id: ${{ needs.reserve.outputs.plan_id }}
@@ -290,8 +293,8 @@ jobs:
           turns: ${{ vars.SHERIFF_PLAN_TURNS || '40' }}
           web: ${{ vars.SHERIFF_PLAN_WEB || 'search' }}
           fetch-domains: ${{ vars.SHERIFF_PLAN_FETCH_DOMAINS }}
-          claude-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          opencode-key: ${{ secrets.OPENCODE_API_KEY }}
+          claude-token: ${{ (!vars.SHERIFF_PERSONAL || vars.SHERIFF_PERSONAL == 'off') && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
+          opencode-key: ${{ (!vars.SHERIFF_PERSONAL || vars.SHERIFF_PERSONAL == 'off') && secrets.OPENCODE_API_KEY || '' }}
 
   plan-post:
     name: Post the Sheriff plan

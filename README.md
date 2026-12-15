@@ -30,57 +30,89 @@ Sheriff is for repositories where AI agents open pull requests. One command sets
 It is built entirely on GitHub (Actions, a GitHub App, rulesets, Issues, Projects), so it works with any agent tool,
 such as Claude Code, Codex or LobeHub, and with people.
 
+For unattended development, we recommend [scheduling a worker in T3 Code](#recommended-setup-with-t3-code).
+The worker picks up ready tasks by default, implements Sheriff's plan, opens a pull request and fixes problems
+found by CI and Sheriff's independent review. See [the full lifecycle](#from-issue-to-production) and
+[how collaborators can use their own subscriptions](COLLABORATION.md).
+
 ```sh
 gh extension install nick-the-dev/gh-sheriff
 cd your-repo
 gh sheriff install
 ```
 
-## How a pull request gets merged
+## From issue to production
+
+Suppose you open a GitHub issue asking for a CSV export of transaction history. Once you've set up a
+[scheduled worker](#recommended-setup-with-t3-code), you can answer questions on the issue and follow the
+pull request without starting a coding session yourself. This example uses T3 Code. You can use any scheduler
+that runs a coding agent with [repository access](#what-your-agents-need).
 
 ```mermaid
 flowchart TB
-    subgraph PLAN["Plan every task"]
+    subgraph PLAN["Plan"]
         direction LR
-        I["Task issue opened"] --> P["Smart model writes the plan"] --> K["Agent claims the task (gh sheriff task claim)"] --> W["Agent works to the plan"]
-        W -->|"plan cannot work"| R["/sheriff replan"] --> P
+        I["You open an issue"] --> P["Sheriff writes a plan"]
+        P -->|decision needed| Q["You answer on the issue"] --> P
     end
-    subgraph REVIEW["Review every push"]
+    subgraph BUILD["Implement and review"]
         direction LR
-        A["Agent pushes"] --> B["Cheap AI review"] -->|clean| C["Smart AI review"]
-        B -->|problem| X["Agent fixes it"]
-        C -->|problem| X
-        X --> A
+        W["Worker claims the task"] --> A["Worker codes, tests and opens a PR"]
+        A --> B["CI runs tests and Sheriff reviews"]
+        B -->|changes needed| X["Worker pushes a fix"] --> B
     end
     subgraph SHIP["Ship"]
         direction LR
-        D["Merge gate"] --> E["GitHub merges"] --> F["Deploy"] --> G["Released"] --> H["Verified in production"]
+        D["GitHub merges"] --> F["Your pipeline deploys"] --> G["Sheriff records the release"] --> H["You or an agent check the export"]
     end
-    PLAN --> REVIEW
-    REVIEW -->|clean| SHIP
+    PLAN -->|plan ready| BUILD
+    BUILD -->|checks pass and auto-merge is on| SHIP
 ```
 
-0. With planning on, Sheriff first posts a plan on the task issue ([Planning](#planning)). `Merge gate` waits for it,
-   and the review checks the pull request against it.
-1. An agent picks a task from `ready` in `gh sheriff task status --json` and claims it with `gh sheriff task claim <ID>`,
-   so no other agent starts it ([Picking work](#picking-work)). It works to the plan and pushes to a pull request.
-2. If you set a cheap reviewer (`SHERIFF_FIRST_PASS`), it reviews the diff first. A problem fails the `Review` check
-   and the agent pushes a fix. A clean docs-only change stops here.
-3. Otherwise the smart model reviews the same diff.
-4. `Merge gate` passes when:
-   - with planning on, the task issue has a current Sheriff plan and `Review` was made against that plan version;
-   - no reviewer has requested changes;
-   - every comment from a person has an agent reply (a comment that is only a Sheriff command, such as
-     `/sheriff review`, needs none);
-   - production is healthy, if you configured a health check;
-   - the merge fits the merge mode: by default one pull request per deploy, the lowest-numbered one that would pass
-     ([Merges](#merges)).
+Here is who does what with [planning](#planning), [work tracking](#tracking-work-with-issues-and-projects) and
+deployment checks enabled. The example uses DeepSeek for the optional first review and Claude Opus for planning
+and final review. You can [choose different models](#reviewers).
 
-   An auto-merge pull request also stays pending ("waiting for its checks before merging") until its other required
-   checks are green.
-5. With `Review` and `Merge gate` green and auto-merge on for the pull request, GitHub merges it.
-6. Your deploy runs. When production serves the merged commit, Sheriff marks the task Released.
-7. Someone checks the change in production and records it with `gh sheriff task verify`: the task becomes Verified.
+| Step | Who | What happens |
+|---|---|---|
+| 1 | You | Open the task issue. The recommended worker picks up tasks by default, so no routing label is needed. |
+| 2 | Sheriff · Opus | Read the repository and post a plan with the proposed change, tests and a production check. |
+| 3 | You and Sheriff | If the plan asks which time zone to use, answer on the issue. Sheriff updates the plan before work starts. |
+| 4 | T3 Code | Start the worker on schedule. It resumes existing work or picks a ready task from `gh sheriff task status --json` and reads the plan on the issue. |
+| 5 | Worker | Run `gh sheriff task claim <ID>` so other workers know who is handling the task. |
+| 6 | Worker | Create a separate worktree and branch from the default branch. |
+| 7 | Worker | Implement the export. If the plan cannot work, request `/sheriff replan <reason>` on the issue. |
+| 8 | Worker | Write and run tests, including a case for the time zone you chose. |
+| 9 | Worker | Push the branch and open a pull request ready for review. |
+| 10 | Your CI | Build the change and run the project's checks. |
+| 11 | Sheriff · DeepSeek | Review the diff. A blocking finding sends the PR back to the worker. A clean docs-only change passes without a final review. |
+| 12 | Sheriff · Opus | Review the same diff against the plan after a clean first pass, or directly if the first pass is off. |
+| 13 | Worker | Read failed checks and review findings, answer comments and push fixes. A later run can resume from the claim and PR. |
+| 14 | CI and Sheriff | Check the new commit again. If the review budget runs out, a person decides whether to allow another round. |
+| 15 | Sheriff | Check the plan, review, replies, production health and merge order through `Review` and `Merge gate`. |
+| 16 | Worker and GitHub | The worker enables auto-merge for the reviewed commit. GitHub merges when all requirements pass. |
+| 17 | Your deploy workflow | Ship the merged commit to production. |
+| 18 | Sheriff | Mark the task Released once the configured deployment and health checks pass. |
+| 19 | You or a verification agent | Download a CSV in production, check the timestamps and record evidence with `gh sheriff task verify`. Sheriff marks the task Verified and closes it. |
+
+For a task marked `Release only`, Sheriff verifies it automatically on release. For a live check, arrange for a
+person or a separate agent to exercise the feature. A healthy deployment alone cannot tell you whether the CSV
+contains the right timestamps.
+
+### How a pull request gets merged
+
+`Merge gate` checks that all of the following hold:
+
+- When planning applies, the task issue has a current Sheriff plan and `Review` used that version.
+- No reviewer has requested changes.
+- Every comment from a person has an agent reply. A comment containing only a Sheriff command such as
+  `/sheriff review` needs none.
+- Production is healthy if you configured a health check.
+- The merge fits the [merge mode](#merges). By default, the lowest-numbered eligible auto-merge pull request goes
+  first, one per deploy.
+
+An auto-merge pull request also stays pending ("waiting for its checks before merging") until its other required
+checks are green.
 
 Docs-only means every changed file is added or modified `.md`, `.mdx` or `.rst`, none is an agent rules file
 (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `copilot-instructions.md`) and none is under `.github/`, `.sheriff/`, `.claude/`
@@ -315,6 +347,67 @@ permissions:
 
 None of these lets an agent merge on its own: the `Sheriff` ruleset still requires `Review` and `Merge gate`, which
 only Sheriff's App can post.
+
+## Recommended setup with T3 Code
+
+Start with one scheduled worker on a machine you keep online. T3 Code starts the coding agent. Sheriff runs planning
+and review in GitHub Actions. You can also give the prompt below to a coding agent by hand.
+
+1. [Install Sheriff](#install) with planning and work state on. Run `gh sheriff doctor` to check the setup.
+2. Open the repository in [T3 Code](https://t3.codes). Install `gh-sheriff` v1.4.0 or later in the worker's
+   environment. Authenticate `gh` as a [worker App or bot](#what-your-agents-need) and check that
+   `gh sheriff task status --json` works. Keep Sheriff's App key and reviewer credentials out of the worker.
+3. **Tasks without an `agent:*` label go to T3 Code by default.** An explicit `agent:t3` also works. Any other
+   agent label, such as `agent:lobehub` or `agent:manual`, keeps T3 Code from picking up the task. This rule
+   lives in the worker prompt. You or your automation apply routing labels. [Sheriff's planner](#planning)
+   sets priority and flags open decisions, leaving worker selection to you. Preview the matching ready tasks
+   before enabling the schedule.
+
+   ```sh
+   gh sheriff task status --json | jq '.ready[] | select(.labels | all(.[]; . == "agent:t3" or (startswith("agent:") | not))) | .id'
+   ```
+
+4. In [Settings → Scheduled tasks](https://t3.codes/docs/project-settings#scheduled-tasks-and-webhooks), choose
+   this project and a coding model. Run every 10 minutes with **One thread (fresh session each run)** and use
+   this prompt:
+
+```text
+Set SHERIFF_AGENT=t3-1 for every command. Read the repository's agent instructions and run
+gh sheriff task status --json. Work on at most one task per run. For both new and resumed work,
+accept tasks with no agent:* label or only agent:t3. Skip any task with another agent:* label.
+
+First look in stages for a Candidate or In progress task claimed by t3-1. Resume its worktree
+and PR if they exist. If waiting for a person's answer, check the issue and stop if unanswered.
+If you hold no such task, take the first eligible item in ready. Read the plan on the issue
+before starting or resuming work. Skip tasks without a current Sheriff plan or with an open
+plan decision. Stop if there is no eligible work.
+
+Run gh sheriff task claim <ID> before starting and again before pushing. Stop if it fails.
+For new work, create a separate worktree on ai/<ID> from the default branch. Follow the plan,
+write and run tests, push the branch and open a PR whose title ends in (<ID>).
+Mark it ready for review. Fix failing checks and Sheriff findings. Answer human PR comments
+and end the reply with <!-- sheriff-ack --> on its own line. If you need a person's decision,
+run gh sheriff task ask <ID> --question "..." and stop. Once answered, act on the reply and
+run gh sheriff task ask <ID> --clear.
+
+If checks are pending, leave the PR for the next run. When Review, Merge gate and the required
+checks pass, enable auto-merge for the reviewed head and end the run.
+```
+
+Check the first run in T3 Code and the issue's `Claimed by` field on GitHub. Later runs use that claim to find the
+same work. Your deploy workflow ships the merge. For tasks requiring a live check, a person or a separate agent
+still needs to [verify the result in production](#tracking-work-with-issues-and-projects).
+
+**Who pays?** Each scheduled run uses the AI account configured in T3 Code, even when it only checks for work.
+Sheriff's plans and reviews use the [repository's credentials](#reviewers) regardless of who claimed the issue.
+The example above lets workers pick up any matching issue. For [multiple collaborators](COLLABORATION.md),
+use `task status --mine --json` and `task claim <ID> --mine` with a personal GitHub login to pick up your
+own or explicitly accepted tasks. Enabling [personal accounts](COLLABORATION.md#runner-setup) separately
+lets the author fund planning and the accepted owner fund subsequent replans and reviews.
+
+**Scaling up.** Replace `t3-1` in the prompt with a unique name for each worker. To reserve harder tasks for a
+stronger model, have its worker require `model:smart` and the others skip that label. A task with just
+`model:smart` still goes to T3 Code. See [Picking work](#picking-work) for how claims and competing workers interact.
 
 ## Reviewers
 

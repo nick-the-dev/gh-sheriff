@@ -143,12 +143,12 @@ class PlanWiringTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertIn(name + ": ${{ vars." + name + " }}", block(TEMPLATE, "state"))
 
-    def test_the_planner_step_gets_the_model_keys_and_no_github_token(self):
+    def test_only_personal_mode_rechecks_github_authorization_in_the_planner_step(self):
         action = (ROOT / "actions/plan/action.yml").read_text()
         step = action[action.index("plan.py\" run") - 1500:action.index("plan.py\" run")]
         step = step[step.rindex("    - name:"):]
         self.assertIn("CLAUDE_CODE_OAUTH_TOKEN", step)
-        self.assertNotIn("GH_TOKEN", step)
+        self.assertIn("GH_TOKEN: ${{ env.SHERIFF_PERSONAL == 'on' && github.token || '' }}", step)
         self.assertIn("persist-credentials: false", action)
         self.assertIn("find base -type l -delete", action)
 

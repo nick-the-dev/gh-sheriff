@@ -34,6 +34,7 @@ _SPEC.loader.exec_module(reviewers)
 _PLAN_SPEC = importlib.util.spec_from_file_location("sheriff_plan", pathlib.Path(__file__).with_name("plan.py"))
 planner = importlib.util.module_from_spec(_PLAN_SPEC)
 _PLAN_SPEC.loader.exec_module(planner)
+accounts = planner.accounts
 
 
 class ReviewError(Exception):
@@ -81,6 +82,8 @@ def verdict_stages(head, key, slug):
     try:
         data = gh_json(["api", "repos/{owner}/{repo}/commits/" + head + "/check-runs?check_name=" + CHECK_NAME + "&per_page=100"])
     except ReviewError as exc:
+        if accounts.enabled():
+            raise
         print("::warning title=Sheriff review::cannot read earlier Review check runs (" + str(exc)[:160] + "); reviewing anyway", flush=True)
         return set()
     return {verdict_stage(check) for check in (data or {}).get("check_runs", [])
@@ -229,6 +232,32 @@ def review_run(pr, head, base_sha, workdir, prompt, first_spec, final_spec, firs
                      "or start it at once with `gh workflow run sheriff.yml -f pr=" + str(pr) + " -f review=true`.")
 
 
+PERSONAL_PR = """query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){
+ pullRequest(number:$number){state isDraft headRefOid baseRefName title author{... on User{databaseId}}
+ closingIssuesReferences(first:2){totalCount nodes{number repository{nameWithOwner}}}}}}"""
+
+
+def review_account(pr, head, branch, slug, version, plan_id):
+    repo = os.environ["GH_REPO"]
+    owner, name = repo.split("/")
+    data = gh_json(["api", "graphql", "-f", "query=" + PERSONAL_PR, "-f", "owner=" + owner,
+                    "-f", "name=" + name, "-F", "number=" + str(pr)])
+    view = data["data"]["repository"]["pullRequest"]
+    if not view or view["headRefOid"] != head or view["state"] != "OPEN" or view["isDraft"] or view["baseRefName"] != branch:
+        raise accounts.Paused("the pull request changed")
+    links = view["closingIssuesReferences"]
+    if links["totalCount"] != 1 or len(links["nodes"]) != 1 or links["nodes"][0]["repository"]["nameWithOwner"].lower() != repo.lower():
+        raise accounts.Paused("include exactly one closing reference to a task in this repository")
+    issue = planner.read_issue(links["nodes"][0]["number"], gh_json)
+    named = planner.PR_TASK.search(view["title"])
+    if not issue or planner.plannable(issue) or (named and planner.task_id(issue["title"]) != named.group(1)):
+        raise accounts.Paused("the pull request must match the linked task")
+    current = planner.current_plan(issue["comments"], slug)
+    if version and (not current or (current["version"], current["id"]) != (version, plan_id)):
+        raise accounts.Paused("the plan changed")
+    return accounts.resolve(issue, pr, head, (view.get("author") or {}).get("databaseId"))
+
+
 def reserve(args):
     login = os.environ.get("GH_ACTOR_LOGIN", "").strip()
     if not login:
@@ -277,9 +306,25 @@ def reserve(args):
             path.write_text(json.dumps(record))
             post(path, args.default_branch)
         return output(skip="decided", **dict(empty, counts=packed))
+    if accounts.enabled():
+        try:
+            if planning and not plan_version:
+                raise accounts.Paused("the linked task needs a current plan")
+            binding = review_account(args.pr, head, args.default_branch, slug, plan_version, plan_id)
+        except accounts.Paused as exc:
+            body = "Sheriff paused review. " + str(exc) + "."
+            _, reviews = app_reviews(args.pr, slug)
+            if not any(row["body"] == body for row in reviews):
+                gh_json(["api", "-X", "POST", "repos/{owner}/{repo}/pulls/" + str(args.pr) + "/reviews",
+                         "-f", "event=COMMENT", "-f", "commit_id=" + head, "-f", "body=" + body])
+            return output(skip=str(exc), **empty)
+        counts.update(account=binding, app=slug, branch=args.default_branch)
+        packed = json.dumps(counts, separators=(",", ":"))
     stage = "first" if steps["first"] else "final"
     server, repo, run_id = (os.environ.get(name, "").strip() for name in ("GITHUB_SERVER_URL", "GITHUB_REPOSITORY", "GITHUB_RUN_ID"))
     link = " ([workflow run](" + server + "/" + repo + "/actions/runs/" + run_id + "))" if server and repo and run_id else ""
+    if counts.get("account"):
+        link += ". Personal account " + str(counts["account"]["payer"]) + ". If interrupted, check the workflow before retrying."
     body = ("Sheriff review in progress at head `" + head[:12] + "`" + link
             + "\n\n<!-- sheriff-start sha=" + head + " base=" + base_sha + " plan=" + stage + " -->")
     created = gh_json(["api", "-X", "POST", "repos/{owner}/{repo}/pulls/" + str(args.pr) + "/reviews",
@@ -301,11 +346,20 @@ def round_counts(text):
 
 
 def run_reviews(args):
+    counts = round_counts(args.counts)
+
+    def check():
+        return review_account(args.pr, args.head, counts["branch"], counts["app"], args.plan_version, args.plan_id)
+
+    operation = f"review-{args.pr}-{args.head}-{args.base}-{args.plan_id}-"
+    first = reviewers.parse_spec(args.first_pass)
+    stages = iter(["first", "final"] if first and counts["first"] < args.first_rounds else ["final"])
+    invoke = accounts.runner(reviewers, counts.get("account"), check, lambda: operation + next(stages))
     record = review_run(args.pr, args.head, args.base, args.workdir, pathlib.Path(args.prompt).read_text(),
-                        reviewers.parse_spec(args.first_pass), reviewers.parse_spec(args.final) or DEFAULT_FINAL,
-                        args.first_rounds, args.final_rounds, round_counts(args.counts),
+                        first, reviewers.parse_spec(args.final) or DEFAULT_FINAL,
+                        args.first_rounds, args.final_rounds, counts,
                         docs_only(run(["git", "diff", "--name-status", "--no-renames", args.base + "..HEAD"], cwd=args.checkout)),
-                        plan_version=args.plan_version, plan_id=args.plan_id)
+                        invoke, plan_version=args.plan_version, plan_id=args.plan_id)
     pathlib.Path(args.out).write_text(json.dumps(record))
     return output(verdict=record["verdict"], stage=record["stage"], pr=args.pr, head=args.head)
 
@@ -423,7 +477,7 @@ def main(argv=None):
             run_reviews(args)
         else:
             post(args.verdict, args.default_branch, args.review_id)
-    except (ReviewError, reviewers.ReviewerError, planner.PlanError) as exc:
+    except (ReviewError, reviewers.ReviewerError, planner.PlanError, accounts.Paused) as exc:
         print(json.dumps({"ok": False, "error": str(exc)}), file=sys.stderr, flush=True)
         return 1
     return 0

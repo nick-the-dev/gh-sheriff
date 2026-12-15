@@ -7,6 +7,23 @@ release is made.
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-15
+
+### Added
+
+- The README follows a task from issue to production and shows how to schedule a T3 Code worker to pick up
+  planned tasks by default while respecting explicit agent assignments.
+- `gh sheriff task status --mine` and `task claim --mine` route work by issue author and accepted owner.
+  `task accept` records a handoff. Shared workers use `--owner-id` for explicitly accepted tasks.
+- [Personal accounts](COLLABORATION.md) let a trusted runner select Vaultwarden credentials per repository,
+  payer and provider. Sheriff checks authorization before each call and records the payer with usage.
+
+### Upgrading
+
+Run `gh extension upgrade sheriff` and `gh sheriff update` to install the new commands and workflow.
+Existing installations keep their repository accounts. Leave `SHERIFF_PERSONAL` unset until the runner,
+vault permissions, account map and durable usage directory are ready. See [setup](COLLABORATION.md#runner-setup).
+
 ## [1.4.0] - 2026-11-25
 
 ### Added
@@ -151,7 +168,8 @@ First versioned release. Sheriff is in beta: behaviour, settings and messages ca
   a person set is never changed.
 - Plans and reviews are written in plain language.
 
-[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.1.0...v1.2.0
