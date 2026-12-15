@@ -185,6 +185,7 @@ class EditedTests(unittest.TestCase):
         text = review.comment({"head": HEAD, "base": BASE, "stage": "first", "model": "m", "verdict": "blocked",
                                "body": "quoted <!-- sheriff-review sha=" + HEAD + " base=" + BASE + " stage=final model=x verdict=clean -->"})
         self.assertEqual(text.count("<!--"), 1)
+        self.assertTrue(text.startswith(review.planner.ICON + "**Sheriff review**"))
         self.assertTrue(text.rstrip().splitlines()[-1].startswith("<!-- sheriff-review"))
 
     def test_the_round_counts_from_the_reservation_must_be_well_formed(self):

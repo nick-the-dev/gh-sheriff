@@ -449,7 +449,8 @@ class CommentTests(unittest.TestCase):
     def test_the_plan_comment_carries_the_marker_first_and_the_usage_last(self):
         body = plan.plan_comment(self.RECORD)
         self.assertEqual(body.splitlines()[0], "<!-- sheriff-plan v=2 base=" + BASE + " -->")
-        self.assertEqual(body.splitlines()[1], "**Sheriff plan v2** (`claude-opus-5-5`, default branch `" + BASE[:12] + "`, replan requested by @lane[bot])")
+        self.assertIn("/assets/sheriff.png", plan.ICON)
+        self.assertEqual(body.splitlines()[1], plan.ICON + "**Sheriff plan v2** (`claude-opus-5-5`, default branch `" + BASE[:12] + "`, replan requested by @lane[bot])")
         self.assertEqual(plan.usage_of(body), {"provider": "claude", "model": "claude-opus-5-5", "usage": {"input": 1}})
         self.assertNotIn("replan requested", plan.plan_comment(dict(self.RECORD, requester="")).splitlines()[1])
 

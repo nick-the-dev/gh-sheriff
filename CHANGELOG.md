@@ -7,6 +7,19 @@ release is made.
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-15
+
+### Added
+
+- Published plans and reviews display the Sheriff icon automatically.
+- New GitHub App registrations can upload the bundled avatar through a signed-in Playwright browser.
+  When automation is unavailable, the installer prints the image and App settings links.
+
+### Upgrading
+
+Repositories following `@v1` get the new headings without workflow changes. To replace the avatar of an
+existing App, upgrade the CLI and run `gh sheriff avatar --repo owner/name` once for that App.
+
 ## [1.9.1] - 2026-12-15
 
 ### Fixed
@@ -242,7 +255,8 @@ First versioned release. Sheriff is in beta: behaviour, settings and messages ca
   a person set is never changed.
 - Plans and reviews are written in plain language.
 
-[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.9.1...HEAD
+[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.10.0...HEAD
+[1.10.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.9.1...v1.10.0
 [1.9.1]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.9.0...v1.9.1
 [1.9.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.8.1...v1.9.0
 [1.8.1]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.8.0...v1.8.1

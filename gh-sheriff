@@ -293,6 +293,50 @@ def app_settings_url(info, slug):
             else "https://github.com/settings/apps/" + slug)
 
 
+def upload_avatar(page, settings):
+    page.goto(settings)
+    # Allow interactive sign-in, including 2FA. Never upload on a redirect.
+    page.wait_for_url(settings, timeout=300_000)
+    with page.expect_file_chooser(timeout=15_000) as chooser:
+        page.get_by_text("Upload a logo", exact=True).click(timeout=15_000)
+    if page.url != settings:
+        raise SheriffError("unexpected GitHub App settings page")
+    chooser.value.set_files(str(HOME / "assets" / "sheriff.png"))
+    button = page.get_by_role("button", name="Set new avatar", exact=True)
+    button.wait_for(timeout=30_000)
+    if page.url != settings:
+        raise SheriffError("unexpected GitHub App settings page")
+    button.click()
+    button.wait_for(state="hidden")
+    page.get_by_text("Badge background color", exact=True).wait_for(timeout=15_000)
+
+
+def set_avatar(info):
+    slug = slug_for(info["owner"])
+    settings = app_settings_url(info, slug)
+    if OPEN_BROWSER:
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            pass
+        else:
+            try:
+                with sync_playwright() as driver:
+                    browser = driver.chromium.launch(headless=False)
+                    say("..  sign in to GitHub in the temporary browser to set the Sheriff avatar for " + slug)
+                    upload_avatar(browser.new_page(), settings)
+                    say("ok  GitHub showed the badge settings after uploading the Sheriff icon for " + slug)
+                    return True
+            # Driver startup can raise a plain Exception. Branding must never
+            # interrupt the install after GitHub has issued the App key.
+            except Exception:
+                say("!!  could not confirm the avatar upload for " + slug)
+    say("..  set the avatar once for every repository using " + slug + " at " + settings)
+    say("    Display information > Upload a logo > Set new avatar")
+    say("    " + str(HOME / "assets" / "sheriff.png") + " or " + PLAN.ICON_URL)
+    return False
+
+
 def existing_app_key(info, slug):
     app_id = known_app_id(slug)
     settings = app_settings_url(info, slug)
@@ -326,6 +370,8 @@ def ensure_gate_app(info, force_new_key=False, interactive=True):
     set_env_secret(repo, "SHERIFF_APP_ID", str(app_id))
     set_env_secret(repo, "SHERIFF_APP_KEY_B64", base64.b64encode(pem.encode()).decode())
     say("ok  gate App " + slug + " (" + str(app_id) + "): its key went straight into the '" + ENVIRONMENT + "' environment")
+    if not exists:
+        set_avatar(info)
     return app_id, pem
 
 
@@ -477,7 +523,7 @@ def ensure_secrets(info, names, rotate=False):
 
 
 RELEASE = "v1"
-VERSION = "1.9.1"
+VERSION = "1.10.0"
 SHERIFF_REPO = "nick-the-dev/gh-sheriff"
 FOLLOW_REF = re.compile(r"(nick-the-dev/gh-sheriff/actions/[a-z-]+)@v1 # zizmor: ignore\[unpinned-uses\][^\n]*")
 PINNED_REF = re.compile(r"nick-the-dev/gh-sheriff/actions/[a-z-]+@(v\d+\.\d+\.\d+)")
@@ -1602,6 +1648,9 @@ def stats(args):
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="gh sheriff", description="Agents code. The Sheriff decides what merges.")
     sub = parser.add_subparsers(dest="command", required=True)
+    avatar_parser = sub.add_parser("avatar", help="replace the installed GitHub App's avatar across all its repositories")
+    avatar_parser.add_argument("--repo", help="owner/name (default: the repository in the current folder)")
+    avatar_parser.add_argument("--no-browser", action="store_true", help="print the logo and settings links only")
     install_parser = sub.add_parser("install", help="set Sheriff up on a repository (safe to run again)",
                                     description="First install asks who pays. With --yes or without a terminal, choose --personal or --shared.")
     install_parser.add_argument("--repo", help="owner/name (default: the repository in the current folder)")
@@ -1651,6 +1700,11 @@ def main(argv=None):
     OPEN_BROWSER = not getattr(args, "no_browser", False)
     DRY_RUN = bool(getattr(args, "dry_run", False))
     try:
+        if args.command == "avatar":
+            info = repo_info(resolve_repo(args.repo))
+            if repo_variable(info["repo"], "SHERIFF_APP_SLUG") != slug_for(info["owner"]):
+                raise SheriffError("cannot confirm the installed Sheriff App for " + info["repo"])
+            return 0 if set_avatar(info) or args.no_browser else 1
         if args.command in ("install", "update"):
             {"install": install, "update": update}[args.command](args)
             return 0

@@ -162,7 +162,7 @@ make. A repository that already has Sheriff takes new releases with [`gh sheriff
 
 1. Creates two environments only the default branch can use: `sheriff` (the GitHub App key) and `sheriff-review`
    (the reviewer keys).
-2. Creates a GitHub App for your account (one click in the browser). Only this App can post `Review` and `Merge gate`.
+2. Creates a GitHub App for your account and [sets up its icon](#sheriff-icon). Only this App can post `Review` and `Merge gate`.
 3. Asks which reviewers to use. With `--shared`, it stores their keys in `sheriff-review`. With `--personal`, it sets
    `SHERIFF_PERSONAL=on` and skips AI keys. Reinstalling and `gh sheriff models` respect that setting. A new install also turns planning on (`--plan off` skips it) and
    sets `SHERIFF_PLAN_SINCE`; if the App cannot post plans yet, planning stays off and `install` prints how to grant
@@ -179,6 +179,21 @@ make. A repository that already has Sheriff takes new releases with [`gh sheriff
    `--project-name` (saved as `SHERIFF_PROJECT`), then turns work state on and sets `SHERIFF_WORK_STATE_SINCE` (skip
    with `--no-work-state`). Re-running `install` on an existing install never turns work state on; use
    `gh sheriff update --work-state on`.
+
+### Sheriff icon
+
+Sheriff includes its [icon](assets/sheriff.png) in published plans and reviews automatically.
+GitHub manages the avatar next to the bot's name separately. One avatar applies to every repository using that App.
+
+On a new App registration, `install` can upload the bundled PNG through GitHub's settings page.
+For automated upload, install Python Playwright and its Chromium browser in the Python environment that runs Sheriff
+(`python3 -m pip install playwright`, then `python3 -m playwright install chromium`). Sign in to GitHub as an
+App manager in the temporary browser when prompted. Sheriff selects the file and clicks **Set new avatar**.
+Reinstalling or rotating a key preserves an existing App's avatar.
+
+To replace an existing avatar, run `gh sheriff avatar --repo owner/name`. With `--no-browser`, or if automation
+is unavailable, Sheriff prints the App settings and image links. In **Display information**, choose **Upload a logo**,
+select the PNG and click **Set new avatar**. See [GitHub's badge instructions](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/creating-a-custom-badge-for-your-github-app).
 
 ## Updates
 
@@ -456,6 +471,7 @@ cost, and exits with an error when the share of tokens without cache reads is ab
 | Command | Description |
 |---|---|
 | `gh sheriff install` | Set up a repository. Flags: `--repo`, `--personal` or `--shared`, `--first-pass`, `--review-model`, `--plan on\|off`, `--merges serial\|bundle`, `--no-work-state`, `--project-name`, `--no-files`, `--no-browser`, `--dry-run`, `--new-key` (store a fresh App key), `--rotate-secrets` (replace reviewer keys), `--updates auto\|pinned`, `--yes` |
+| `gh sheriff avatar` | Set the installed App's icon across its repositories. Use `--repo owner/name` to select the App or `--no-browser` to print the setup links. |
 | `gh sheriff update` | Bring an existing install to this release, keeping every setting you chose. Flags: `--repo`, `--dry-run`, `--work-state on\|off`, `--project-name` |
 | `gh sheriff doctor` | Check the setup and print what to fix. Flags: `--repo`, `--no-work-state`, `--project-name` |
 | `gh sheriff models` | Choose the cheap and the smart reviewer. Flags: `--repo`, `--first-pass`, `--review-model`, `--rotate-secrets` |

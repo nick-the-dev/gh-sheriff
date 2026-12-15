@@ -97,6 +97,48 @@ class InstallPullRequestTests(unittest.TestCase):
 
 
 class AppConfigTests(unittest.TestCase):
+    def test_only_new_registrations_attempt_to_set_the_avatar(self):
+        info = {"repo": "Acme/web", "owner": "Acme", "kind": "Organization"}
+        for existing in (False, True):
+            with self.subTest(existing=existing), mock.patch.object(cli, "DRY_RUN", False), \
+                    mock.patch.object(cli, "env_secret_names", return_value=set()), \
+                    mock.patch.object(cli, "known_app_id", return_value=42 if existing else None), \
+                    mock.patch("builtins.input", return_value="n"), mock.patch("sys.stdout", io.StringIO()), \
+                    mock.patch.object(cli, "create_gate_app", return_value=(42, "key")), \
+                    mock.patch.object(cli, "existing_app_key", return_value=(42, "key")), \
+                    mock.patch.object(cli, "set_env_secret") as store, mock.patch.object(cli, "set_avatar") as avatar:
+                self.assertEqual(cli.ensure_gate_app(info), (42, "key"))
+                self.assertEqual(store.call_count, 2)
+                self.assertEqual(avatar.call_count, int(not existing))
+
+    def test_avatar_links_match_the_installed_app_and_never_launch_with_no_browser(self):
+        for kind, prefix in (("Organization", "organizations/Acme/"), ("User", "")):
+            info = {"repo": "Acme/web", "owner": "Acme", "kind": kind}
+            with mock.patch.object(cli, "repo_info", return_value=info), mock.patch.object(cli, "OPEN_BROWSER", True), \
+                    mock.patch.object(cli, "repo_variable", return_value="acme-sheriff") as slug, \
+                    mock.patch("sys.stdout", new_callable=io.StringIO) as out, mock.patch.object(cli, "upload_avatar") as upload:
+                args = ["avatar", "--repo", info["repo"], "--no-browser"]
+                self.assertEqual(cli.main(args), 0)
+                self.assertIn("https://github.com/" + prefix + "settings/apps/acme-sheriff", out.getvalue())
+                self.assertIn(cli.PLAN.ICON_URL, out.getvalue())
+                slug.return_value = "other-sheriff"
+                self.assertEqual(cli.main(args), 1)
+                upload.assert_not_called()
+
+    def test_avatar_upload_is_limited_to_the_app_settings_page(self):
+        page = mock.MagicMock()
+        settings = "https://github.com/settings/apps/acme-sheriff"
+        chooser = page.expect_file_chooser.return_value.__enter__.return_value.value
+        page.url = "https://github.com/login"
+        with self.assertRaises(cli.SheriffError):
+            cli.upload_avatar(page, settings)
+        chooser.set_files.assert_not_called()
+        page.url = settings
+        cli.upload_avatar(page, settings)
+        chooser.set_files.assert_called_once_with(str(ROOT / "assets" / "sheriff.png"))
+        page.get_by_role.assert_called_once_with("button", name="Set new avatar", exact=True)
+        page.get_by_role.return_value.click.assert_called_once()
+
     def test_created_apps_are_remembered_by_slug(self):
         cli.remember_app("me-sheriff", 77)
         self.assertEqual(cli.known_app_id("me-sheriff"), 77)

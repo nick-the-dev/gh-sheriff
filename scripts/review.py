@@ -372,7 +372,7 @@ def run_reviews(args):
 
 def comment(record):
     head = record["head"]
-    return ("**Sheriff review** (" + record["stage"] + ", `" + record["model"] + "`, head `" + head[:12] + "`): **" + record["verdict"] + "**\n\n"
+    return (planner.ICON + "**Sheriff review** (" + record["stage"] + ", `" + record["model"] + "`, head `" + head[:12] + "`): **" + record["verdict"] + "**\n\n"
             + (record["body"] or "No findings.").replace("<!--", "&lt;!--")[:COMMENT_LIMIT] + "\n\n"
             + "<!-- sheriff-review sha=" + head + " base=" + record["base"]
             + " stage=" + record["stage"] + " model=" + record["model"]

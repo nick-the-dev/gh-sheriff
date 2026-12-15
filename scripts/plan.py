@@ -22,6 +22,10 @@ import urllib.parse
 import urllib.request
 
 ID = r"[A-Z][A-Z0-9-]+"
+# GitHub App registrations cannot supply an avatar in the manifest. Keep the
+# public artwork pinned and independent of the consumer's checkout or branch.
+ICON_URL = "https://github.com/nick-the-dev/gh-sheriff/raw/57cf02d4cdd0f729fe817aac3dcb2fbbc053423f/assets/sheriff.png"
+ICON = '<img src="' + ICON_URL + '" width="24" height="24" alt=""> '
 TASK_TITLE = re.compile(r"^(" + ID + r")(?: #\d+)?: ")
 PR_TASK = re.compile(r"\((" + ID + r")\)$")
 PLAN_MARKER = re.compile(r"<!--\s*sheriff-plan\s+v=(\d+)\s+base=([0-9a-f]{40})(?:\s+superseded-by=(\d+))?\s*-->")
@@ -311,7 +315,7 @@ def plan_comment(record):
     numbers = {key: value for key, value in record["usage"].items()
                if re.fullmatch(r"[a-z_]{1,32}", str(key)) and isinstance(value, (int, float)) and not isinstance(value, bool)}
     usage = json.dumps({"provider": record["provider"], "model": record["model"], "usage": numbers})
-    return ("<!-- sheriff-plan v=" + version + " base=" + record["base"] + " -->\n**Sheriff plan v" + version + "** (`" + record["model"]
+    return ("<!-- sheriff-plan v=" + version + " base=" + record["base"] + " -->\n" + ICON + "**Sheriff plan v" + version + "** (`" + record["model"]
             + "`, default branch `" + record["base"][:12] + "`" + (", replan requested by @" + requester if requester else "") + ")\n\n"
             + escape(record["text"]).strip() + "\n\n<!-- sheriff-usage " + usage + " -->")
 
