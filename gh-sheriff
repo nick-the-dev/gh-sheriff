@@ -477,7 +477,7 @@ def ensure_secrets(info, names, rotate=False):
 
 
 RELEASE = "v1"
-VERSION = "1.6.0"
+VERSION = "1.7.0"
 SHERIFF_REPO = "nick-the-dev/gh-sheriff"
 FOLLOW_REF = re.compile(r"(nick-the-dev/gh-sheriff/actions/[a-z-]+)@v1 # zizmor: ignore\[unpinned-uses\][^\n]*")
 PINNED_REF = re.compile(r"nick-the-dev/gh-sheriff/actions/[a-z-]+@(v\d+\.\d+\.\d+)")
@@ -1294,12 +1294,39 @@ def ensure_merges(info, choice, new_install):
         say(line)
 
 
+def choose_billing():
+    say("Who pays for Sheriff's AI planning and reviews?")
+    say("  1) Individual accounts (--personal). The issue author can opt in to pay for planning.")
+    say("     Whoever accepts the task pays for replans and reviews. You'll need an isolated runner.")
+    say("  2) Shared repository account (--shared). All tasks use the repository's AI keys.")
+    while True:
+        try:
+            answer = input("Choose 1 or 2: ").strip().lower()
+        except EOFError:
+            raise SheriffError("billing selection cancelled") from None
+        if answer in ("1", "personal"):
+            return "personal"
+        if answer in ("2", "shared"):
+            return "shared"
+        say("Please choose 1 or 2. There is no default.")
+
+
 def personal_mode(info, args, new=False):
     repo = info["repo"]
     current = repo_variable(repo, "SHERIFF_PERSONAL").lower()
     if current not in ("", "off", "on"):
         raise SheriffError("SHERIFF_PERSONAL must be on or off")
-    if current != "on" and not getattr(args, "personal", False):
+    choice = getattr(args, "billing", None)
+    if new and not current and choice is None:
+        if args.yes or not sys.stdin.isatty():
+            raise SheriffError("choose who pays for planning and reviews with --personal or --shared")
+        choice = choose_billing()
+    if choice == "shared" and current == "on":
+        raise SheriffError("this repository uses individual accounts. Refusing to switch to shared keys during install")
+    if current != "on" and choice != "personal":
+        if new and not current:
+            set_variable(repo, "SHERIFF_PERSONAL", "off")
+        say("--  shared billing: plans and reviews use the repository's AI keys.")
         return False
     if args.rotate_secrets:
         raise SheriffError("personal accounts use individual vault items. Rotate them in the vault instead")
@@ -1572,9 +1599,14 @@ def stats(args):
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="gh sheriff", description="Agents code. The Sheriff decides what merges.")
     sub = parser.add_subparsers(dest="command", required=True)
-    install_parser = sub.add_parser("install", help="set Sheriff up on a repository (safe to run again)")
+    install_parser = sub.add_parser("install", help="set Sheriff up on a repository (safe to run again)",
+                                    description="First install asks who pays. With --yes or without a terminal, choose --personal or --shared.")
     install_parser.add_argument("--repo", help="owner/name (default: the repository in the current folder)")
-    install_parser.add_argument("--personal", action="store_true", help="use each task payer's account, without repository AI keys")
+    billing = install_parser.add_mutually_exclusive_group()
+    billing.add_argument("--personal", dest="billing", action="store_const", const="personal",
+                         help="use each task payer's account, without repository AI keys")
+    billing.add_argument("--shared", dest="billing", action="store_const", const="shared",
+                         help="use repository AI keys for all tasks")
     install_parser.add_argument("--yes", action="store_true", help="apply the ruleset without asking")
     install_parser.add_argument("--new-key", action="store_true", help="store a fresh gate App key even if one is set")
     install_parser.add_argument("--rotate-secrets", action="store_true", help="replace the stored reviewer keys")

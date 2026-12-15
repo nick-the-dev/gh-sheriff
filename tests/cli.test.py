@@ -945,15 +945,66 @@ class PersonalInstallTests(unittest.TestCase):
                     steps["first_run"].assert_called_once()
                     self.assertIn("account add --repo-id 42", message)
 
+    def test_new_install_requires_a_choice_before_any_writes(self):
+        self.addCleanup(setattr, cli, "DRY_RUN", False)
+        for flags in [[], ["--yes"], ["--dry-run"], ["--rotate-secrets"]]:
+            variables = {}
+            with self.subTest(flags=flags), mock.patch("sys.stdin.isatty", return_value="--yes" in flags), \
+                    mock.patch("builtins.input", side_effect=AssertionError("unexpected prompt")):
+                code, steps, message = self.exercise("install", variables, *flags)
+                self.assertEqual(code, 1)
+                self.assertIn("--personal", message)
+                self.assertIn("--shared", message)
+                self.assertEqual(variables, {})
+                for step in steps.values():
+                    step.assert_not_called()
+
+    def test_prompt_has_no_default_and_records_both_choices(self):
+        for answer, mode in [("1", "on"), ("2", "off")]:
+            variables = {}
+            with self.subTest(answer=answer), mock.patch("sys.stdin.isatty", return_value=True), \
+                    mock.patch("builtins.input", side_effect=["", "unknown", answer]) as ask:
+                code, steps, message = self.exercise("install", variables, "--review-model", "claude:final")
+                self.assertEqual(code, 0)
+                self.assertIn("Who pays", message)
+                self.assertEqual(ask.call_count, 3)
+                self.assertEqual(variables["SHERIFF_PERSONAL"], mode)
+                self.assertEqual(steps["ensure_secrets"].call_count, int(mode == "off"))
+
+    def test_cancelled_choice_makes_no_changes(self):
+        variables = {}
+        with mock.patch("sys.stdin.isatty", return_value=True), mock.patch("builtins.input", side_effect=EOFError):
+            code, steps, _ = self.exercise("install", variables)
+        self.assertEqual(code, 1)
+        self.assertEqual(variables, {})
+        steps["ensure_environment"].assert_not_called()
+
+    def test_explicit_flags_and_reinstalls_skip_the_billing_prompt(self):
+        for initial, flags, shared in [({}, ["--shared"], True), ({}, ["--personal"], False),
+                                       ({"SHERIFF_APP_SLUG": "o-sheriff"}, [], True),
+                                       ({"SHERIFF_PERSONAL": "off"}, [], True), ({"SHERIFF_PERSONAL": "on"}, [], False)]:
+            with self.subTest(initial=initial, flags=flags), mock.patch("sys.stdin.isatty", return_value=True), \
+                    mock.patch("builtins.input", side_effect=AssertionError("unexpected prompt")):
+                code, steps, _ = self.exercise("install", initial, "--review-model", "claude:final", *flags)
+                self.assertEqual(code, 0)
+                self.assertEqual(steps["ensure_secrets"].called, shared)
+
+    def test_conflicting_flags_rejected_before_install(self):
+        with mock.patch("sys.stderr", io.StringIO()), mock.patch.object(cli, "install") as install, self.assertRaises(SystemExit):
+            cli.main(["install", "--personal", "--shared"])
+        install.assert_not_called()
+
     def test_repository_billing_still_installs_both_provider_secrets(self):
-        for command in ["install", "models"]:
-            code, steps, _ = self.exercise(command, {})
+        variables = {}
+        for command, flags in [("install", ["--shared", "--yes"]), ("models", [])]:
+            code, steps, _ = self.exercise(command, variables, *flags)
+            self.assertEqual(variables["SHERIFF_PERSONAL"], "off")
             self.assertEqual(code, 0)
             self.assertEqual(steps["ensure_secrets"].call_args.args[1], ["CLAUDE_CODE_OAUTH_TOKEN", "OPENCODE_API_KEY"])
 
     def test_invalid_mode_and_personal_rotation_rejected_before_writes(self):
         for command, mode, flags in [("install", "maybe", []), ("install", "", ["--personal", "--rotate-secrets"]),
-                                     ("models", "on", ["--rotate-secrets"])]:
+                                     ("models", "on", ["--rotate-secrets"]), ("install", "on", ["--shared"])]:
             variables = {"SHERIFF_PERSONAL": mode}
             code, steps, _ = self.exercise(command, variables, *flags)
             self.assertEqual(code, 1)
@@ -982,7 +1033,7 @@ class PersonalInstallTests(unittest.TestCase):
         self.addCleanup(setattr, cli, "DRY_RUN", False)
         with mock.patch.object(cli, "DRY_RUN", True), mock.patch.object(cli, "repo_variable", return_value=""), \
                 mock.patch.object(cli, "gh") as run, mock.patch("sys.stdout", out):
-            args = mock.Mock(personal=True, rotate_secrets=False)
+            args = mock.Mock(billing="personal", rotate_secrets=False)
             self.assertTrue(cli.personal_mode({"repo": "o/r"}, args, new=True))
             self.assertIn("would set SHERIFF_PERSONAL", out.getvalue())
             run.assert_not_called()
@@ -1047,7 +1098,7 @@ class InstallWorkStateTests(unittest.TestCase):
                 with mock.patch.multiple(cli, **steps, repo_info=lambda repo: {"repo": "o/r", "owner": "o", "kind": "Organization", "branch": "main", "admin": True},
                                          repo_variable=lambda repo, name: variables.get(name, ""), update_pin=lambda info, choice: "",
                                          turn_on_work_state=lambda info, explicit, wait: turned.append(explicit)), mock.patch("sys.stdout", io.StringIO()):
-                    cli.main(["install", "--repo", "o/r", "--yes"])
+                    cli.main(["install", "--repo", "o/r", "--shared", "--yes"])
                 self.assertEqual(turned, expected)
 
 
@@ -1080,7 +1131,7 @@ class ReviewFindingTests(unittest.TestCase):
                                  repo_variable=lambda repo, name: "", update_pin=lambda info, choice: "",
                                  set_variable=lambda repo, name, value: order.append(name),
                                  turn_on_work_state=lambda info, explicit, wait: order.append("work state") or True), mock.patch("sys.stdout", io.StringIO()):
-            cli.main(["install", "--repo", "o/r", "--yes"])
+            cli.main(["install", "--repo", "o/r", "--shared", "--yes"])
         self.assertEqual(order[-2:], ["work state", "SHERIFF_APP_SLUG"])
 
     def test_an_incomplete_work_state_setup_is_not_reported_as_done(self):

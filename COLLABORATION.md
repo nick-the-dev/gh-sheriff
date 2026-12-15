@@ -12,7 +12,9 @@ AI key. You can install before anyone enrolls. **Required checks can block mergi
 least one payer are ready.** Reinstalling without the flag preserves the setting. The `models` command
 changes defaults without asking for keys. Rotate individual credentials in the vault.
 
-A fresh install without the flag uses [repository credentials](README.md#reviewers). Each coding worker
+Starting in v1.7, `gh sheriff install` asks who pays on first setup. Choose **Individual accounts** or
+pass `--personal` as shown above. Choose **Shared repository account** or pass `--shared` to use
+[repository credentials](README.md#reviewers). Scripts must specify the choice. Each coding worker
 still needs its own provider login. You can try [queue filtering](#whose-worker-picks-up-a-ready-task) independently.
 
 ## Who pays
@@ -73,7 +75,7 @@ collection and the project collections they need. Sheriff still requires separat
 
 1. For a new installation use `--personal` as shown above. To migrate an existing installation, upgrade the
    extension and run `gh sheriff update`. Merge the workflow update before changing billing. Check that both
-   environments are restricted to the default branch. Keep `SHERIFF_PERSONAL` unset for repository billing.
+   environments are restricted to the default branch. Shared billing uses `SHERIFF_PERSONAL=off` or an unset variable.
 2. Use `SHERIFF_RUNS_ON` to select isolated Linux runners restricted to this trusted workflow on the protected
    default branch. Never let a PR, a general coding session or another workflow run arbitrary code on them.
    Use clean workspaces and restrict access to the runner host. The vault service account needs the Bitwarden
