@@ -7,6 +7,14 @@ release is made.
 
 ## [Unreleased]
 
+## [1.8.1] - 2026-12-15
+
+### Fixed
+
+- Individual installations leave merge rules unchanged when `SHERIFF_RUNS_ON` is missing,
+  even with `--yes`. Previously, every pull request could require an unavailable reviewer.
+  Configure the isolated runner, verify an account and run `gh sheriff install` again to enable checks.
+
 ## [1.8.0] - 2026-12-15
 
 ### Added
@@ -216,7 +224,8 @@ First versioned release. Sheriff is in beta: behaviour, settings and messages ca
   a person set is never changed.
 - Plans and reviews are written in plain language.
 
-[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.8.0...HEAD
+[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.8.1...HEAD
+[1.8.1]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.8.0...v1.8.1
 [1.8.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.5.1...v1.6.0

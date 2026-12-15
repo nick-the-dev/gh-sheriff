@@ -945,6 +945,19 @@ class PersonalInstallTests(unittest.TestCase):
                     steps["first_run"].assert_called_once()
                     self.assertIn("account add --repo-id 42", message)
 
+    def test_personal_install_defers_required_checks_until_runner_is_configured(self):
+        variables = {}
+        for flags in [("--personal", "--yes"), ("--yes",), ("--dry-run",)]:
+            code, steps, message = self.exercise("install", variables, *flags)
+            self.assertEqual(code, 0)
+            steps["ensure_ruleset"].assert_not_called()
+            self.assertIn("run gh sheriff install again", message)
+            self.assertIn("SHERIFF_RUNS_ON", message)
+        variables["SHERIFF_RUNS_ON"] = "isolated"
+        code, steps, _ = self.exercise("install", variables, "--yes")
+        self.assertEqual(code, 0)
+        steps["ensure_ruleset"].assert_called_once()
+
     def test_new_install_requires_a_choice_before_any_writes(self):
         self.addCleanup(setattr, cli, "DRY_RUN", False)
         for flags in [[], ["--yes"], ["--dry-run"], ["--rotate-secrets"]]:
@@ -1001,6 +1014,8 @@ class PersonalInstallTests(unittest.TestCase):
             self.assertEqual(variables["SHERIFF_PERSONAL"], "off")
             self.assertEqual(code, 0)
             self.assertEqual(steps["ensure_secrets"].call_args.args[1], ["CLAUDE_CODE_OAUTH_TOKEN", "OPENCODE_API_KEY"])
+            if command == "install":
+                steps["ensure_ruleset"].assert_called_once()
 
     def test_invalid_mode_and_personal_rotation_rejected_before_writes(self):
         for command, mode, flags in [("install", "maybe", []), ("install", "", ["--personal", "--rotate-secrets"]),
