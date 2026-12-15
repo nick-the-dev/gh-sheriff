@@ -137,8 +137,8 @@ def run(spec, prompt, workdir, environ=None, turns=MAX_TURNS, web=()):
     keep = {name: value for name, value in environ.items()
             if name in ("PATH", "HOME", "LANG", "TMPDIR", "RUNNER_TEMP", SECRETS[provider]) or name.startswith("npm_config_")}
     if provider == "claude":
-        result = subprocess.run(claude_command(model, prompt, turns, web), cwd=workdir, env=keep, capture_output=True, text=True, check=False)
-        text, usage = claude_result(result.stdout)
+        command = claude_command(model, prompt, turns, web)
+        parse = claude_result
     else:
         home = pathlib.Path(tempfile.mkdtemp(prefix="sheriff-opencode-"))
         config = home / "opencode.json"
@@ -146,6 +146,10 @@ def run(spec, prompt, workdir, environ=None, turns=MAX_TURNS, web=()):
         keep.update({"OPENCODE_CONFIG": str(config), "XDG_CONFIG_HOME": str(home / "config"),
                      "XDG_DATA_HOME": str(home / "data"), "XDG_STATE_HOME": str(home / "state"),
                      "XDG_CACHE_HOME": str(home / "cache"), "OPENCODE_DISABLE_AUTOUPDATE": "1"})
-        result = subprocess.run(opencode_command(model, prompt), cwd=workdir, env=keep, capture_output=True, text=True, check=False)
-        text, usage = opencode_result(result.stdout)
+        command = opencode_command(model, prompt)
+        parse = opencode_result
+    result = subprocess.run(command, cwd=workdir, env=keep, capture_output=True, text=True, check=False)
+    if result.returncode:
+        raise ReviewerError(f"{provider} process exited with status {result.returncode}")
+    text, usage = parse(result.stdout)
     return {"provider": provider, "model": model, "text": text, "usage": usage}

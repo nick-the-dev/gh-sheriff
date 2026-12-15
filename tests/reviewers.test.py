@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import pathlib
+import tempfile
 import unittest
 from unittest import mock
 
@@ -22,6 +23,20 @@ class SpecTests(unittest.TestCase):
 
 
 class OutputTests(unittest.TestCase):
+    def test_failed_process_cannot_supply_a_result_even_with_valid_output(self):
+        outputs = {"claude": json.dumps({"result": "VERDICT: CLEAN"}),
+                   "opencode": '\n'.join([json.dumps({"type": "text", "part": {"text": "VERDICT: CLEAN"}}),
+                                         json.dumps({"type": "step_finish"})])}
+        for provider, stdout in outputs.items():
+            env = {reviewers.SECRETS[provider]: "fixture"}
+            failed = mock.Mock(returncode=1, stdout=stdout, stderr="private diagnostic")
+            with self.subTest(provider=provider), tempfile.TemporaryDirectory() as folder, \
+                    mock.patch.object(tempfile, "tempdir", folder), \
+                    mock.patch.object(reviewers.subprocess, "run", return_value=failed):
+                with self.assertRaises(reviewers.ReviewerError) as error:
+                    reviewers.run((provider, "model"), "prompt", folder, env)
+                self.assertNotIn("private diagnostic", str(error.exception))
+
     def test_claude_result_and_usage(self):
         raw = json.dumps({"result": "ok\nVERDICT: CLEAN", "is_error": False, "total_cost_usd": 0.5,
                           "modelUsage": {"claude-opus-5-5": {"inputTokens": 3, "outputTokens": 4, "cacheReadInputTokens": 5,
