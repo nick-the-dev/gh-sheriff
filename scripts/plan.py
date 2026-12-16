@@ -741,6 +741,25 @@ def patch_comment(comment_id, body):
         run(["gh", "api", "-X", "PATCH", "repos/{owner}/{repo}/issues/comments/" + str(comment_id), "-F", "body=@" + str(path)])
 
 
+def describe_issue(issue, record, comment_id):
+    if record["version"] != 1 or issue["body"].strip() or not issue["open"]:
+        return
+    paragraph = re.split(r"\n\s*\n", section_of(record["text"], "Problem"), maxsplit=1)[0]
+    summary = " ".join(paragraph.split())
+    # Do not promote mentions, links, task commands or hidden markup into the author's text.
+    if not summary or len(summary) > 600 or re.search(r"[@<>\[\]#]|://|/sheriff\b", summary, re.I):
+        summary = issue["title"].partition(": ")[2] or issue["title"]
+        summary = re.sub(r"([\\`*_{}\[\]()<>#+!|~])", r"\\\1", summary).replace("@", "@ ")
+    path = "repos/{owner}/{repo}/issues/" + str(issue["number"])
+    # A person may have added a description while the planner was working.
+    latest = gh_json(["api", path])
+    if latest["state"] != "open" or (latest["body"] or "").strip() or latest["title"] != issue["title"]:
+        return
+    link = latest["html_url"] + "#issuecomment-" + str(comment_id)
+    body = summary + "\n\n[Read the original Sheriff plan](" + link + ")"
+    gh_json(["api", "-X", "PATCH", path, "-f", "body=" + body])
+
+
 def post(args):
     login = os.environ.get("GH_ACTOR_LOGIN", "").strip()
     if not login:
@@ -772,6 +791,10 @@ def post(args):
             raise PlanError(f"Planning {status}. See the updated comment on issue #{args.issue} for details.")
         return
     patch_comment(args.comment_id, plan_comment(record))
+    try:
+        describe_issue(issue, record, args.comment_id)
+    except PlanError:
+        warning(f"plan posted but could not fill in the description of issue #{args.issue}")
     if old:
         try:
             patch_comment(old["id"], supersede(old["body"], args.version))

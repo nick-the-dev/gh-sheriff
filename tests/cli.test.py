@@ -281,7 +281,11 @@ class ProjectInstallTests(unittest.TestCase):
         self.assertTrue(all(args[3] == "users/me/projectsV2/3/views" for args, _ in posted))
         bodies = {body["name"]: body for _, body in posted}
         self.assertEqual((bodies["In flight"]["layout"], bodies["In flight"]["vertical_group_by"]), ("board", [2]))
-        self.assertEqual(bodies["All open by stage"]["group_by"], [2])
+        board = bodies["All open by stage"]
+        self.assertEqual((board["layout"], board["vertical_group_by"]), ("board", [2]))
+        self.assertNotIn("group_by", board)
+        self.assertEqual(board["filter"], "(is:open OR stage:Released,Merged) -label:decision")
+        self.assertEqual(bodies["Awaiting verification"]["filter"], "stage:Released")
         self.assertEqual((bodies["Needs human"]["filter"], bodies["Blocked"]["filter"]), ("is:open label:decision", "is:open is:blocked -label:decision"))
         self.assertEqual(bodies["Needs human"]["visible_fields"][:2], [1, 2])
 
@@ -292,6 +296,7 @@ class ProjectInstallTests(unittest.TestCase):
         self.assertNotIn("linkProjectV2ToRepository", [m for m, _ in calls])
         self.assertTrue(all(args[3] == "orgs/o/projectsV2/9/views" for args, _ in posted))
         self.assertEqual(posted[0][1]["filter"], "is:open type:Decision")
+        self.assertEqual(posted[-1][1]["filter"], "(is:open OR stage:Released,Merged) -type:Decision")
 
     def test_everything_present_changes_nothing(self):
         names = [view[0] for view in cli.view_specs(1, "")]
