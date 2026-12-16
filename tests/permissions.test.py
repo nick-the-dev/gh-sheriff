@@ -81,13 +81,30 @@ class TemplatePermissionTests(unittest.TestCase):
 
     def test_every_job_declares_its_permissions_and_only_work_state_and_plan_post_write(self):
         found = jobs(TEMPLATE)
-        self.assertEqual(set(found), {"gate", "reserve", "review", "post", "state", "plan-reserve", "plan", "plan-post"})
+        self.assertEqual(set(found), {"gate", "reserve", "review", "post", "state", "board", "plan-reserve", "plan", "plan-post"})
         for name, grants in found.items():
             with self.subTest(job=name):
                 self.assertTrue(grants)
                 self.assertEqual({s for s, level in grants.items() if level == "write"}, {"state": {"issues"}, "plan-post": {"actions"}}.get(name, set()))
         self.assertEqual(found["plan"], {"contents": "read", "issues": "read"})
         self.assertEqual(found["review"].get("issues"), "read")
+
+    def test_board_sync_follows_state_and_uses_a_separate_narrow_app_token(self):
+        job = block(TEMPLATE, "board")
+        self.assertIn("needs: state", job)
+        self.assertIn("github.event.repository.owner.type == 'Organization'", job)
+        self.assertIn("github.event.repository.default_branch", job)
+        self.assertIn("needs.state.outputs.changed", job)
+        self.assertIn("github.event_name != 'workflow_run'", job)
+        self.assertEqual(jobs(TEMPLATE)["board"], {"contents": "read"})
+        self.assertIn("actions/board@v1", job)
+        self.assertIn("SHERIFF_BOARD_APP", job)
+        self.assertIn("WORK_APP_KEY_B64", job)
+        self.assertNotIn("secrets.", block(TEMPLATE, "state"))
+        action = (ROOT / "actions/board/action.yml").read_text()
+        self.assertNotIn("checkout", job + action)
+        self.assertCountEqual(re.findall(r"--permission (\w+=\w+)", action), ["issues=read", "organization_projects=write"])
+        self.assertIn("--enroll-since", action)
 
     def test_no_job_gets_both_the_app_key_and_a_model_key(self):
         for name in jobs(TEMPLATE):
@@ -96,7 +113,10 @@ class TemplatePermissionTests(unittest.TestCase):
                 app = "secrets.SHERIFF_APP_KEY_B64" in text
                 model = "secrets.CLAUDE_CODE_OAUTH_TOKEN" in text or "secrets.OPENCODE_API_KEY" in text
                 self.assertFalse(app and model)
-                if app or model:
+                if name == "board":
+                    self.assertIn("vars.SHERIFF_BOARD_APP && 'work-state' || 'sheriff'", text)
+                    self.assertIn("!vars.SHERIFF_BOARD_APP && secrets.SHERIFF_APP_KEY_B64", text)
+                elif app or model:
                     self.assertIn("      name: " + ("sheriff" if app else "sheriff-review") + "\n", text)
 
     def test_secrets_go_to_steps_by_name_never_inherited(self):

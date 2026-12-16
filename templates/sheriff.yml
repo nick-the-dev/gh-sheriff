@@ -203,6 +203,8 @@ jobs:
 
   state:
     name: Sync work stages
+    outputs:
+      changed: ${{ steps.state.outputs.changed }}
     if: >-
       github.event_name != 'issue_comment' && !inputs.plan_issue &&
       (github.event_name != 'issues' || github.event.action == 'opened' || github.event.changes.title) &&
@@ -220,6 +222,7 @@ jobs:
       cancel-in-progress: false
     steps:
       - name: Move each task's Stage from pull request and release facts
+        id: state
         uses: nick-the-dev/gh-sheriff/actions/state@v1 # zizmor: ignore[unpinned-uses] follows Sheriff v1 so fixes arrive without a pull request
         env:
           SHERIFF_VERSION_URL: ${{ vars.SHERIFF_VERSION_URL }}
@@ -229,6 +232,39 @@ jobs:
           SHERIFF_WORK_STATE_SINCE: ${{ vars.SHERIFF_WORK_STATE_SINCE }}
         with:
           after-run: ${{ inputs.after_run }}
+
+  board:
+    name: Sync project board
+    needs: state
+    if: >-
+      github.event.repository.owner.type == 'Organization' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      (github.event_name != 'workflow_run' || needs.state.outputs.changed != '')
+    runs-on: ${{ vars.SHERIFF_RUNS_ON || 'ubuntu-latest' }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    environment:
+      name: ${{ vars.SHERIFF_BOARD_APP && 'work-state' || 'sheriff' }}
+      deployment: false
+    concurrency:
+      group: sheriff-board
+      cancel-in-progress: false
+    steps:
+      - name: Enroll issues and copy Stage to Status
+        uses: nick-the-dev/gh-sheriff/actions/board@v1 # zizmor: ignore[unpinned-uses] follows Sheriff v1 so fixes arrive without a pull request
+        env:
+          SHERIFF_PROJECT: ${{ vars.SHERIFF_PROJECT }}
+          SHERIFF_WORK_STATE_SINCE: ${{ vars.SHERIFF_WORK_STATE_SINCE }}
+          SHERIFF_BOARD_APP: ${{ vars.SHERIFF_BOARD_APP }}
+        with:
+          app-id: >-
+            ${{ vars.SHERIFF_BOARD_APP && secrets.WORK_APP_ID ||
+                !vars.SHERIFF_BOARD_APP && secrets.SHERIFF_APP_ID || '' }}
+          app-key: >-
+            ${{ vars.SHERIFF_BOARD_APP && secrets.WORK_APP_KEY_B64 ||
+                !vars.SHERIFF_BOARD_APP && secrets.SHERIFF_APP_KEY_B64 || '' }}
+          issues: ${{ github.event_name == 'issues' && format('{0} {1}', github.event.issue.number, needs.state.outputs.changed) || github.event_name == 'workflow_run' && needs.state.outputs.changed || '' }}
 
   plan-reserve:
     name: Reserve the Sheriff plan

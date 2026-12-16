@@ -5,10 +5,15 @@ inputs:
     description: Workflow run id to wait for first
     required: false
     default: ""
+outputs:
+  changed:
+    description: Issue numbers whose Stage changed
+    value: ${{ steps.sync.outputs.changed }}
 runs:
   using: composite
   steps:
     - name: Sync work stages
+      id: sync
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}

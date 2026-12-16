@@ -582,8 +582,8 @@ def board_id(title):
 ITEMS_QUERY = """query($id:ID!,$cursor:String){node(id:$id){... on ProjectV2{title
  status:field(name:"Status"){... on ProjectV2SingleSelectField{id options{id name}}}
  items(first:100,after:$cursor){pageInfo{hasNextPage endCursor}
-  nodes{id status:fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name}}
-   content{... on Issue{issueFieldValues(first:20){nodes{__typename
+  nodes{id isArchived status:fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name}}
+   content{... on Issue{id repository{nameWithOwner} issueFieldValues(first:20){nodes{__typename
     ... on IssueFieldSingleSelectValue{name field{... on IssueFieldSingleSelect{name}}}
     ... on IssueFieldTextValue{value field{... on IssueFieldText{name}}}}}}}}}}}}"""
 STATUS_QUERY = """query($id:ID!){node(id:$id){... on ProjectV2{status:field(name:"Status"){... on ProjectV2SingleSelectField{id options{id name}}}}}}"""
@@ -636,24 +636,94 @@ def mirror_status(issue_node, stage):
         warn("the board refused the Status write, so Status is not mirrored: " + str(error)[:120])
 
 
-def board_status(title, apply):
+ENROLL_QUERY = """query($owner:String!,$name:String!,$cursor:String){
+ repository(owner:$owner,name:$name){issues(first:100,after:$cursor,orderBy:{field:CREATED_AT,direction:DESC}){
+ pageInfo{hasNextPage endCursor} nodes{id number createdAt}}}}"""
+MEMBERSHIP_QUERY = """query($owner:String!,$name:String!,$number:Int!,$cursor:String){
+ repository(owner:$owner,name:$name){issue(number:$number){createdAt issueFieldValues(first:20){nodes{
+ ... on IssueFieldSingleSelectValue{name field{... on IssueFieldSingleSelect{name}}}}}
+ id projectItems(first:100,after:$cursor,includeArchived:true){pageInfo{hasNextPage endCursor}
+ nodes{id isArchived project{id} status:fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name}}}}}}}"""
+
+
+def missing_issues(present, since):
+    cursor = None
+    while True:
+        page = gql(ENROLL_QUERY, dict(names(), cursor=cursor))["repository"]["issues"]
+        for issue in page["nodes"]:
+            if issue["createdAt"] < since:
+                return
+            if issue["id"] not in present:
+                yield issue["number"]
+        if not page["pageInfo"]["hasNextPage"]:
+            return
+        cursor = page["pageInfo"]["endCursor"]
+
+
+def issue_membership(board, number):
+    cursor = None
+    while True:
+        issue = gql(MEMBERSHIP_QUERY, dict(names(), number=number, cursor=cursor))["repository"]["issue"]
+        page = issue["projectItems"]
+        for entry in page["nodes"]:
+            if entry["project"]["id"] == board:
+                return issue, entry
+        if not page["pageInfo"]["hasNextPage"]:
+            return issue, None
+        cursor = page["pageInfo"]["endCursor"]
+
+
+def board_status(title, apply, enroll_since=None, numbers=None):
+    if enroll_since is not None:
+        try:
+            pattern = "%Y-%m-%dT%H:%M:%SZ"
+            if time.strftime(pattern, time.strptime(enroll_since, pattern)) != enroll_since:
+                raise ValueError
+        except ValueError:
+            raise WorkError("enrollment needs the work-state start time in UTC (YYYY-MM-DDTHH:MM:SSZ)")
     board = board_id(title)
     if not board:
         raise WorkError("no board '" + title + "' owned by " + REPO.split("/")[0] + ", or this token cannot read projects (gh auth refresh -s project)")
-    cursor, rows, total = None, [], 0
-    while True:
-        node = gql(ITEMS_QUERY, {"id": board, "cursor": cursor})["node"]
-        total += len(node["items"]["nodes"])
-        for entry in node["items"]["nodes"]:
-            stage = field_values(entry.get("content") or {}).get(FIELDS["stage"])
-            if stage and (entry.get("status") or {}).get("name") != stage:
-                rows.append((entry["id"], stage))
-        if not node["items"]["pageInfo"]["hasNextPage"]:
-            break
-        cursor = node["items"]["pageInfo"]["endCursor"]
+    cursor, rows, total, present = None, [], 0, set()
+    if numbers:
+        node = gql(STATUS_QUERY, {"id": board})["node"]
+    else:
+        while True:
+            node = gql(ITEMS_QUERY, {"id": board, "cursor": cursor})["node"]
+            total += len(node["items"]["nodes"])
+            for entry in node["items"]["nodes"]:
+                issue = entry.get("content") or {}
+                if entry.get("isArchived") or (issue.get("repository") or {}).get("nameWithOwner", "").lower() != REPO.lower():
+                    continue
+                present.add(issue.get("id"))
+                stage = field_values(issue).get(FIELDS["stage"])
+                if stage and (entry.get("status") or {}).get("name") != stage:
+                    rows.append((entry["id"], stage))
+            if not node["items"]["pageInfo"]["hasNextPage"]:
+                break
+            cursor = node["items"]["pageInfo"]["endCursor"]
     state = status_state(board, node.get("status"))
     if not state["field"]:
         raise WorkError("the board has no Status field")
+    missing = 0
+    candidates = sorted(set(numbers or []))
+    if not numbers and enroll_since:
+        candidates = missing_issues(present, enroll_since)
+    for number in candidates:
+        issue, entry = issue_membership(board, number)
+        stage = field_values(issue).get(FIELDS["stage"])
+        if entry:
+            if numbers:
+                total += 1
+            if not entry["isArchived"] and stage and (entry.get("status") or {}).get("name") != stage:
+                rows.append((entry["id"], stage))
+        elif enroll_since and issue["createdAt"] >= enroll_since:
+            missing += 1
+            if apply:
+                result = gql(ADD_ITEM, {"project": board, "content": issue["id"]})
+                entry_id = result["addProjectV2ItemById"]["item"]["id"]
+                if stage:
+                    rows.append((entry_id, stage))
     counts = {}
     for _, stage in rows:
         counts[stage] = counts.get(stage, 0) + 1
@@ -661,7 +731,8 @@ def board_status(title, apply):
         for entry_id, stage in rows:
             if stage in state["options"]:
                 gql(SET_STATUS, {"project": board, "item": entry_id, "field": state["field"], "option": state["options"][stage]})
-    return {"board": node["title"], "items": total, "differ": len(rows), "by_stage": counts,
+    return {"board": title, "items": total, "missing": missing, "added": missing if apply else 0,
+            "differ": len(rows), "by_stage": counts,
             "no_status_option": sorted(stage for stage in counts if stage not in state["options"]), "applied": bool(apply)}
 
 
@@ -894,9 +965,16 @@ def run(args):
     use_repo(args.repo)
     command = args.task_command
     if command == "sync":
-        return sync_text(sync(args.apply, args.task, args.pages))
+        result = sync(args.apply, args.task, args.pages)
+        if args.apply and setting("GITHUB_OUTPUT"):
+            with open(setting("GITHUB_OUTPUT"), "a", encoding="utf-8") as output:
+                print("changed=" + " ".join(str(row["number"]) for row in result["changes"] if not row.get("skipped")), file=output)
+        return sync_text(result)
     if command == "board-status":
-        return board_status(args.project or board_title(REPO), args.apply)
+        expected = setting("SHERIFF_BOARD_APP")
+        if expected and setting("GH_ACTOR_LOGIN") != expected + "[bot]":
+            raise WorkError("the installed board App does not match SHERIFF_BOARD_APP")
+        return board_status(args.project or board_title(REPO), args.apply, args.enroll_since, args.issue)
     if command == "status":
         view = overview(issues("OPEN"), set(pull_requests(merged=False)[0]))
         if args.mine or args.owner_id is not None:
@@ -1013,6 +1091,8 @@ def add_commands(parser):
     synced.add_argument("--pages", type=int, default=PAGES, help="pages of 100 recent merged pull requests and closed issues to read")
     cleared = sub.add_parser("board-status", parents=[common], help="backfill: set the board's built-in Status to each item's Stage where they differ")
     cleared.add_argument("--apply", action="store_true", help="write the changes (default: only report them)")
+    cleared.add_argument("--issue", type=int, action="append", help="limit the check to this issue number (repeatable)")
+    cleared.add_argument("--enroll-since", help="also add missing issues created since this UTC timestamp, including closed issues")
     cleared.add_argument("--project", help="the board (default: SHERIFF_PROJECT, else the repository's name plus ' work')")
     return parser
 
@@ -1025,6 +1105,8 @@ def run_cli(args):
         return 1
     if result:
         print(result if isinstance(result, str) else json.dumps(result, indent=1), flush=True)
+    if args.task_command == "board-status" and args.enroll_since and result["no_status_option"]:
+        return 1
     return 0
 
 

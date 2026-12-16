@@ -934,7 +934,7 @@ class BackfillTest(unittest.TestCase):
     def backfill(self, apply):
         def entry(item_id, stage, status):
             values = [{"__typename": "IssueFieldSingleSelectValue", "name": stage, "field": {"name": "Stage"}}] if stage else []
-            return {"id": item_id, "status": {"name": status} if status else None, "content": {"issueFieldValues": {"nodes": values}}}
+            return {"id": item_id, "status": {"name": status} if status else None, "content": {"repository": {"nameWithOwner": "o/r"}, "issueFieldValues": {"nodes": values}}}
 
         nodes = [entry("I0", "Verified", "Released"), entry("I1", "Merged", "Merged"), entry("I2", "Released", None), entry("I3", None, "x"), entry("I4", "Parked", None)]
         node = dict(BOARD, items={"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": nodes})
@@ -948,6 +948,67 @@ class BackfillTest(unittest.TestCase):
 
         with mock.patch.object(work, "gql", fake), mock.patch.object(work, "board_id", lambda title: "P"):
             return work.board_status("r work", apply), writes
+
+    def test_native_board_reconciles_membership_and_status_in_one_pass(self):
+        stage = {"nodes": [{"field": {"name": "Stage"}, "name": "Released"}]}
+        def issue(key, repo="o/r", date="2026-03-01T00:00:00Z"):
+            return dict(id=key, number=ord(key), createdAt=date, repository={"nameWithOwner": repo}, issueFieldValues=stage)
+        def page(nodes, more=False):
+            return dict(nodes=nodes, pageInfo=dict(hasNextPage=more, endCursor="next"))
+
+        def check(apply):
+            writes = []
+            def fake(query, variables):
+                if query == work.ITEMS_QUERY:
+                    items = page([dict(id="other", content=issue("X", "o/other")), dict(id="old", content=issue("A"))])
+                    return {"node": dict(BOARD, items=items)}
+                if query == work.ENROLL_QUERY:
+                    nodes = [issue("C"), issue("D", date="2025-01-01T00:00:00Z")] if variables["cursor"] else [issue("A"), issue("B")]
+                    return {"repository": {"issues": page(nodes, True)}}
+                if query == work.MEMBERSHIP_QUERY:
+                    entries = [{"project": {"id": "P"}, "isArchived": True}] if variables["number"] == ord("C") else []
+                    return {"repository": {"issue": dict(issue(chr(variables["number"])), projectItems=page(entries))}}
+                writes.append((query, variables))
+                return {"addProjectV2ItemById": {"item": {"id": "new"}}}
+            with mock.patch.object(work, "gql", fake), mock.patch.object(work, "board_id", return_value="P"):
+                result = work.board_status("r work", apply, "2026-01-01T00:00:00Z")
+            return result, writes
+
+        preview, writes = check(False)
+        self.assertEqual((preview["missing"], writes), (1, []))
+        result, writes = check(True)
+        self.assertEqual((result["missing"], result["added"], result["differ"]), (1, 1, 2))
+        self.assertEqual([v["content"] for q, v in writes if q == work.ADD_ITEM], ["B"])
+        self.assertEqual([v["item"] for q, v in writes if q == work.SET_STATUS], ["old", "new"])
+
+    def test_targeted_run_deduplicates_and_finds_second_membership_page_without_scanning_board(self):
+        def fake(query, variables):
+            if query == work.STATUS_QUERY:
+                return {"node": BOARD}
+            if query == work.SET_STATUS:
+                self.assertEqual(variables["item"], "active")
+                return {}
+            self.assertEqual(query, work.MEMBERSHIP_QUERY)
+            first = not variables["cursor"]
+            entry = {"id": "active", "isArchived": False, "project": {"id": "P"}}
+            page = {"nodes": [] if first else [entry], "pageInfo": {"hasNextPage": first, "endCursor": "next"}}
+            stage = {"nodes": [{"field": {"name": "Stage"}, "name": "Merged"}]}
+            return {"repository": {"issue": {"projectItems": page, "issueFieldValues": stage}}}
+
+        with mock.patch.object(work, "gql", fake), mock.patch.object(work, "board_id", return_value="P"):
+            result = work.board_status("r work", True, numbers=[7, 7])
+        self.assertEqual((result["items"], result["by_stage"]), (1, {"Merged": 1}))
+
+    def test_wrong_worker_app_cannot_touch_the_board(self):
+        env = {"SHERIFF_BOARD_APP": "worker", "GH_ACTOR_LOGIN": "different[bot]"}
+        with mock.patch.dict(work.VARIABLES), mock.patch.dict(work.os.environ, env), mock.patch.object(work, "board_id", side_effect=AssertionError), mock.patch("builtins.print"):
+            self.assertEqual(work.main(["board-status", "--repo", "o/r", "--apply"]), 1)
+
+    def test_bad_cutoff_fails_before_board_access(self):
+        with mock.patch.object(work, "board_id", side_effect=AssertionError):
+            for cutoff in ("", "yesterday", "2026-99-99T11:22:33Z"):
+                with self.assertRaises(work.WorkError):
+                    work.board_status("r work", True, cutoff)
 
     def test_dry_run_counts_by_stage_and_writes_nothing(self):
         result, writes = self.backfill(False)

@@ -1,0 +1,35 @@
+name: Sheriff project board
+description: Enroll issues and copy Stage to Status with a repository-scoped App token
+inputs:
+  app-id:
+    description: GitHub App ID
+    required: true
+  app-key:
+    description: Base64 GitHub App private key
+    required: true
+  issues:
+    description: Space-separated issue numbers, or empty for a full reconciliation
+    required: false
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Reconcile project membership and Status
+      shell: bash
+      env:
+        GH_REPO: ${{ github.repository }}
+        AGENT_APP_ID: ${{ inputs.app-id }}
+        AGENT_APP_KEY_B64: ${{ inputs.app-key }}
+        ISSUE_NUMBERS: ${{ inputs.issues }}
+        SHERIFF: ${{ github.action_path }}/../..
+      run: |
+        set -euo pipefail
+        args=()
+        for number in $ISSUE_NUMBERS; do
+          [[ "$number" =~ ^[0-9]+$ ]] || exit 1
+          args+=(--issue "$number")
+        done
+        python3 -I "$SHERIFF/scripts/app-token.py" --repo "$GH_REPO" \
+          --permission issues=read --permission organization_projects=write -- \
+          python3 -I "$SHERIFF/scripts/work.py" board-status --apply \
+          --enroll-since "$SHERIFF_WORK_STATE_SINCE" "${args[@]}"

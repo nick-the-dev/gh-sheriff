@@ -487,7 +487,7 @@ class AutoAddTests(unittest.TestCase):
                  mock.patch("builtins.print"):
                 self.assertEqual(cli.wait_for_auto_add(ORG, {"id": "P1", "url": "u"}, False), enabled)
 
-    def test_doctor_reports_auto_add_off(self):
+    def test_doctor_only_requires_auto_add_for_personal_boards(self):
         def fake(query, variables=None):
             if "workflows" in query:
                 return self.workflows(False)
@@ -495,7 +495,8 @@ class AutoAddTests(unittest.TestCase):
                 return {"repositoryOwner": {"projectsV2": {"nodes": [{"id": "P1", "title": "r work", "url": "u"}]}}}
             return {"repository": repository(ALL_FIELDS)}
         with mock.patch.object(cli.WORK, "gql", fake):
-            self.assertEqual(cli.work_state_problems(ORG, "r work"), ["'Auto-add to project' is off on the board: turn it on at u/workflows"])
+            self.assertEqual(cli.work_state_problems(ORG, "r work"), [])
+            self.assertEqual(cli.work_state_problems(dict(ORG, kind="User"), "r work"), ["'Auto-add to project' is off on the board: turn it on at u/workflows"])
 
 
 class WorkStateDoctorTests(unittest.TestCase):

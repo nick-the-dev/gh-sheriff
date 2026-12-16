@@ -7,6 +7,26 @@ release is made.
 
 ## [Unreleased]
 
+## [1.11.0] - 2026-12-16
+
+### Added
+
+- Organization boards now enroll new issues and mirror Stage into Status in a separate Sheriff job.
+  Issue and pull request events check individual issues. Scheduled and manual runs repair missed events.
+- `task board-status` accepts `--issue` and `--enroll-since`. The latter reports missing and added issue counts.
+
+### Changed
+
+- Board repairs leave other repositories’ issues and archived items alone. Organization installations
+  no longer require a browser step for GitHub’s Auto-add workflow.
+
+### Upgrading
+
+Run `gh extension upgrade sheriff` and `gh sheriff update` to install the new workflow template.
+For organization work state, grant the Sheriff App Projects write access or set `SHERIFF_BOARD_APP`
+to an alternate App slug with `WORK_APP_ID` and `WORK_APP_KEY_B64` in a default-branch-only `work-state`
+environment. Dispatch Sheriff on the default branch and check **Sync project board** before retiring any separate sync.
+
 ## [1.10.1] - 2026-12-16
 
 ### Fixed
@@ -262,7 +282,8 @@ First versioned release. Sheriff is in beta: behaviour, settings and messages ca
   a person set is never changed.
 - Plans and reviews are written in plain language.
 
-[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.10.1...HEAD
+[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.11.0...HEAD
+[1.11.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.10.1...v1.11.0
 [1.10.1]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.10.0...v1.10.1
 [1.10.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.9.1...v1.10.0
 [1.9.1]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.9.0...v1.9.1

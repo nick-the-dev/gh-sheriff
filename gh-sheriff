@@ -521,7 +521,7 @@ def ensure_secrets(info, names, rotate=False):
 
 
 RELEASE = "v1"
-VERSION = "1.10.1"
+VERSION = "1.11.0"
 SHERIFF_REPO = "nick-the-dev/gh-sheriff"
 FOLLOW_REF = re.compile(r"(nick-the-dev/gh-sheriff/actions/[a-z-]+)@v1 # zizmor: ignore\[unpinned-uses\][^\n]*")
 PINNED_REF = re.compile(r"nick-the-dev/gh-sheriff/actions/[a-z-]+@(v\d+\.\d+\.\d+)")
@@ -1120,7 +1120,10 @@ def ensure_work_state(info, title, wait=False):
             "), then gh sheriff install again")
         return False
     say("ok  project '" + title + "': " + project["url"])
-    wait_for_auto_add(info, project, wait)
+    if info["kind"] == "Organization":
+        say("ok  the Sheriff board job enrolls new issues and mirrors Stage into Status")
+    else:
+        wait_for_auto_add(info, project, wait)
     return not field_problems(repository)
 
 
@@ -1191,7 +1194,7 @@ def work_state_problems(info, title):
         project = find_project(info, title)
         if project is None:
             problems.append("no project '" + title + "' owned by " + info["owner"])
-        elif not auto_add_on(project):
+        elif info["kind"] != "Organization" and not auto_add_on(project):
             problems.append("'" + AUTO_ADD + "' is off on the board: turn it on at " + project["url"] + "/workflows")
     except WORK.WorkError as exc:
         problems.append("cannot read the projects of " + info["owner"] + " (gh auth refresh -s project): " + str(exc)[:200])
@@ -1541,7 +1544,13 @@ def doctor(args):
         problems += work_state_problems(info, title) + evidence_problems(repo)
         say(STATUS_NOTE)
         if info["kind"] == "Organization":
-            problem = projects_permission_problem(info, slug)
+            board_app = repo_variable(repo, "SHERIFF_BOARD_APP")
+            if board_app:
+                available = env_secret_names(repo, "work-state")
+                for name in ("WORK_APP_ID", "WORK_APP_KEY_B64"):
+                    if name not in available:
+                        problems.append("the work-state environment needs " + name + " for " + board_app)
+            problem = projects_permission_problem(info, board_app or slug)
             if problem:
                 problems.append(problem)
         else:
