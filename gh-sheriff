@@ -297,18 +297,16 @@ def upload_avatar(page, settings):
     page.goto(settings)
     # Allow interactive sign-in, including 2FA. Never upload on a redirect.
     page.wait_for_url(settings, timeout=300_000)
-    with page.expect_file_chooser(timeout=15_000) as chooser:
-        page.get_by_text("Upload a logo", exact=True).click(timeout=15_000)
     if page.url != settings:
         raise SheriffError("unexpected GitHub App settings page")
-    chooser.value.set_files(str(HOME / "assets" / "sheriff.png"))
+    page.locator("input#upload-app-logo").set_input_files(str(HOME / "assets" / "sheriff.png"), timeout=15_000)
     button = page.get_by_role("button", name="Set new avatar", exact=True)
     button.wait_for(timeout=30_000)
     if page.url != settings:
         raise SheriffError("unexpected GitHub App settings page")
     button.click()
     button.wait_for(state="hidden")
-    page.get_by_text("Badge background color", exact=True).wait_for(timeout=15_000)
+    page.get_by_text("Your avatar has been updated.").wait_for(timeout=15_000)
 
 
 def set_avatar(info):
@@ -325,7 +323,7 @@ def set_avatar(info):
                     browser = driver.chromium.launch(headless=False)
                     say("..  sign in to GitHub in the temporary browser to set the Sheriff avatar for " + slug)
                     upload_avatar(browser.new_page(), settings)
-                    say("ok  GitHub showed the badge settings after uploading the Sheriff icon for " + slug)
+                    say("ok  GitHub confirmed the Sheriff avatar update for " + slug)
                     return True
             # Driver startup can raise a plain Exception. Branding must never
             # interrupt the install after GitHub has issued the App key.
@@ -523,7 +521,7 @@ def ensure_secrets(info, names, rotate=False):
 
 
 RELEASE = "v1"
-VERSION = "1.10.0"
+VERSION = "1.10.1"
 SHERIFF_REPO = "nick-the-dev/gh-sheriff"
 FOLLOW_REF = re.compile(r"(nick-the-dev/gh-sheriff/actions/[a-z-]+)@v1 # zizmor: ignore\[unpinned-uses\][^\n]*")
 PINNED_REF = re.compile(r"nick-the-dev/gh-sheriff/actions/[a-z-]+@(v\d+\.\d+\.\d+)")

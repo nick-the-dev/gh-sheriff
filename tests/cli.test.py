@@ -128,16 +128,17 @@ class AppConfigTests(unittest.TestCase):
     def test_avatar_upload_is_limited_to_the_app_settings_page(self):
         page = mock.MagicMock()
         settings = "https://github.com/settings/apps/acme-sheriff"
-        chooser = page.expect_file_chooser.return_value.__enter__.return_value.value
         page.url = "https://github.com/login"
         with self.assertRaises(cli.SheriffError):
             cli.upload_avatar(page, settings)
-        chooser.set_files.assert_not_called()
+        page.locator.return_value.set_input_files.assert_not_called()
         page.url = settings
         cli.upload_avatar(page, settings)
-        chooser.set_files.assert_called_once_with(str(ROOT / "assets" / "sheriff.png"))
+        page.locator.assert_called_once_with("input#upload-app-logo")
+        page.locator.return_value.set_input_files.assert_called_once_with(str(ROOT / "assets" / "sheriff.png"), timeout=15_000)
         page.get_by_role.assert_called_once_with("button", name="Set new avatar", exact=True)
         page.get_by_role.return_value.click.assert_called_once()
+        page.get_by_text.assert_called_once_with("Your avatar has been updated.")
 
     def test_created_apps_are_remembered_by_slug(self):
         cli.remember_app("me-sheriff", 77)

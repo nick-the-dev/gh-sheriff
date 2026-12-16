@@ -7,6 +7,13 @@ release is made.
 
 ## [Unreleased]
 
+## [1.10.1] - 2026-12-16
+
+### Fixed
+
+- The installer and `gh sheriff avatar` use GitHub's App logo file input directly, so the ellipsis
+  in the upload label no longer prevents selection. Both wait for GitHub to confirm the avatar update.
+
 ## [1.10.0] - 2026-12-15
 
 ### Added
@@ -255,7 +262,8 @@ First versioned release. Sheriff is in beta: behaviour, settings and messages ca
   a person set is never changed.
 - Plans and reviews are written in plain language.
 
-[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.10.0...HEAD
+[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.10.1...HEAD
+[1.10.1]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.10.0...v1.10.1
 [1.10.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.9.1...v1.10.0
 [1.9.1]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.9.0...v1.9.1
 [1.9.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.8.1...v1.9.0
