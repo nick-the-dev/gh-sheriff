@@ -1,0 +1,515 @@
+#!/usr/bin/env python3
+"""Local personal coding workers. GitHub owns all task and authorization decisions."""
+import argparse
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from urllib.parse import urlsplit, urlunsplit
+
+HERE = Path(__file__).resolve().parent
+
+
+def module(name):
+    spec = importlib.util.spec_from_file_location(name, HERE / (name + ".py"))
+    result = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(result)
+    return result
+
+
+work = module("work")
+gate = module("gate-status")
+plan = gate.planner
+Error = work.WorkError
+CHECK_NAME = re.compile(r"[a-zA-Z0-9._/-]+")
+DEFAULT = "opencode:opencode-go/deepseek-v4.1-flash"
+SMART = "claudeAgent:claude-opus-5-5"
+
+
+def require(ok, message):
+    if not ok:
+        raise Error(message)
+
+
+def write(path, value):
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as f:
+        f.write(value)
+    os.replace(f.name, path)
+
+
+def git(root, *args, authenticated=False):
+    # No shell, hooks, ambient helpers or authenticated process for local operations.
+    env = clean_env()
+    if authenticated and os.environ.get("GH_TOKEN"):
+        env["GH_TOKEN"] = os.environ["GH_TOKEN"]
+    args = ["git", "-c", "core.hooksPath=/dev/null", "-c", "credential.helper=",
+            "-c", "credential.helper=!gh auth git-credential", *args]
+    p = subprocess.run(args, cwd=root, env=env, text=True, capture_output=True)
+    require(not p.returncode, "git operation failed in " + str(root) + ". Inspect the branch before retrying.")
+    return p.stdout.strip()
+
+
+def remote(cfg):
+    # SSH keys, an alternate push URL or a changed origin must not select the writer.
+    url = urlunsplit(("https", "github.com", "/" + cfg["repo"] + ".git", "", ""))
+    require(git(cfg["root"], "ls-remote", "--get-url", url) == url, "unexpected Git URL rewrite")
+    return url
+
+
+def remote_head(cfg, job):
+    return (git(cfg["root"], "ls-remote", "--heads", remote(cfg), "refs/heads/" + branch(job),
+                authenticated=True).split() or [None])[0]
+
+
+def clean_env():
+    return {k: os.environ[k] for k in ("PATH", "HOME", "LANG", "USER", "TMPDIR", "CI") if k in os.environ}
+
+
+def profile(value):
+    instance, sep, model = value.partition(":")
+    require(sep and CHECK_NAME.fullmatch(instance) and CHECK_NAME.fullmatch(model), "expected provider-instance:model")
+    result = {"instanceId": instance, "model": model}
+    if value == DEFAULT:
+        result["options"] = [{"id": "variant", "value": "max"}]
+    return result
+
+
+def route(cfg, smart):
+    model = cfg["smart" if smart else "normal"]
+    require(model, "model route disabled")
+    settings = Path(os.environ.get("T3CODE_HOME") or Path.home() / ".t3") / "userdata/settings.json"
+    if settings.exists():
+        providers = json.loads(settings.read_text()).get("providerInstances", {})
+        instance = providers.get(model["instanceId"])
+        require(instance is not None and instance.get("enabled", True), "T3 provider instance missing or disabled")
+
+
+def configure(repo):
+    work.use_repo(repo)
+    os.environ["GH_REPO"] = work.REPO
+    user = work.api(["user"])
+    require(user.get("type") == "User" and user.get("id"), "personal GitHub login required")
+    info = work.api(["repos/" + work.REPO])
+    require(info.get("permissions", {}).get("push"), "the GitHub writer needs push permission")
+    return user, info
+
+
+def install(args):
+    root = Path(git(".", "rev-parse", "--show-toplevel")).resolve()
+    remote = git(root, "remote", "get-url", "origin")
+    url = urlsplit(remote)
+    slug = url.path.removeprefix("/") if url.scheme == "https" and url.netloc == "github.com" else (
+        remote.removeprefix("git@github.com:") if remote.startswith("git@github.com:") else "")
+    match = re.fullmatch(r"([\w.-]+/[\w.-]+?)(?:\.git)?", slug) if not url.query and not url.fragment else None
+    require(match, "use a GitHub origin without embedded credentials")
+    user, info = configure(match[1])
+    require(not args.login or args.login.lower() == user["login"].lower(), "wrong GitHub writer")
+    require(not args.accept_own or args.login, "name the consenting --login with --accept-own")
+    require(work.variable("SHERIFF_PERSONAL") == "on" and work.variable("SHERIFF_PLAN") == "on",
+            "personal billing and planning must be enabled")
+    slug = work.variable("SHERIFF_APP_SLUG")
+    require(slug and work.require(work.schema())["claim"], "missing Sheriff App or claim field")
+    result = subprocess.run(["t3", "workflow", "list", "--limit", "1"], capture_output=True)
+    require(not result.returncode, "start T3 and enable Workflows in Labs")
+    home = Path(os.environ.get("T3CODE_HOME") or Path.home() / ".t3")
+    directory = Path(os.environ.get("T3CODE_WORKFLOWS") or home / "workflows")
+    name = f"sheriff-{info['id']}-{user['id']}"
+    data = home / "sheriff" / name
+    config = data / "config.json"
+    old = json.loads(config.read_text()) if config.exists() else {}
+    require(not old or old["root"] == str(root), "this account already has an installation in another checkout")
+    check = shlex.split(args.check) if args.check else []
+    require(check or args.observe or args.dry_run, "supply --check with the local project check command")
+    if check:
+        executable = shutil.which(check[0])
+        require(executable, "check program is unavailable")
+        check[0] = str(Path(executable).absolute())
+    cfg = dict(name=name, root=str(root), repo=info["full_name"], repoId=info["id"], base=info["default_branch"],
+               owner=user["id"], login=user["login"], slug=slug, accept=args.accept_own, observe=args.observe,
+               only=args.only, check=check, normal=profile(args.model), smart=profile(args.smart) if args.smart else None,
+               runtimeMode=args.runtime_mode, slots=args.slots, worker=old.get("worker") or secrets.token_hex(5), refs=args.refs)
+    route(cfg, False)
+    if cfg["smart"]:
+        route(cfg, True)
+    target = directory / (name + ".ts")
+    require(not target.exists() or old, "unmanaged workflow at the target path")
+    template = (HERE.parent / "templates/workers.ts").read_text()
+    content = template.replace("__CONFIG__", json.dumps(str(config))).replace("__NAME__", json.dumps(name))
+    require(not target.exists() or target.read_text() == content,
+            "workflow definition changed. Drain existing runs and archive the previous definition before upgrading")
+    if not args.dry_run:
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        data.mkdir(mode=0o700, parents=True, exist_ok=True)
+        for file in ("workers.py", "work.py", "plan.py", "gate-status.py", "accounts.py", "reviewers.py"):
+            write(data / file, (HERE / file).read_text())
+        write(config, json.dumps(cfg, indent=2))
+        if not target.exists():
+            write(target, content)
+    return dict(workflow=str(target), writer=cfg["login"], account=cfg["owner"], repo=cfg["repo"],
+                dry_run=args.dry_run, observe=cfg["observe"], accept_own=cfg["accept"], only=args.only,
+                normal=cfg["normal"], smart=cfg["smart"], slots=cfg["slots"], check=check)
+
+
+def eligible(cfg, item):
+    labels = set(item["labels"])
+    return (item["id"] and item["open"] and not item["decision"] and not item["needs_decision"]
+            and not any(l.startswith("agent:") and l != "agent:t3" for l in labels)
+            and ("model:smart" not in labels or cfg["smart"])
+            and (not cfg["only"] or item["number"] == cfg["only"]))
+
+
+def binding(cfg, issue):
+    if not issue or plan.plannable(issue):
+        return None
+    comments = issue["comments"]
+    acceptance = plan.accounts.acceptance(comments)
+    owner = acceptance["user_id"] if acceptance else (issue["author_id"] if cfg["accept"] else None)
+    if owner != cfg["owner"]:
+        return None
+    current = plan.current_plan(comments, cfg["slug"])
+    if not current or plan.decision_of(current["body"]) or not plan.section_of(current["body"], "Decision needed"):
+        return None
+    for c in comments:
+        if c["id"] > current["id"] and ((not c["edited"] and plan.REPLAN_COMMAND.match(c["body"]))
+                or (c["bot"] and plan.bare(c["author"]) == cfg["slug"] and
+                    (plan.START_MARKER.match(c["body"]) or plan.FAILED_MARKER.match(c["body"])))):
+            return None
+    return dict(acceptance=acceptance["id"] if acceptance else 0, plan=current["id"], version=current["version"])
+
+
+def read_issue(number):
+    return plan.read_issue(number, gate.gh_json)
+
+
+def scan(cfg):
+    items = work.issues()
+    ready = work.overview(items, set(work.pull_requests(merged=False)[0]))["ready"]
+    found = []
+    for item in ready:
+        if not eligible(cfg, item) or sum(i["id"] == item["id"] for i in items) != 1:
+            continue
+        key = binding(cfg, read_issue(item["number"]))
+        if key:
+            found.append(dict(number=item["number"], task=item["id"], url=item["url"], node=item["node"],
+                              smart="model:smart" in item["labels"], **key))
+            if len(found) == cfg["slots"]:
+                break
+    return dict(tasks=found, observing=cfg["observe"])
+
+
+def branch(job):
+    return "ai/" + job["task"]
+
+
+def holder(cfg, job):
+    return f"t3-{cfg['owner']}-{cfg['worker']}-{job['number']}"
+
+
+def fresh(cfg, job, initial=False):
+    require(not cfg["observe"], "installation is in observation mode")
+    item = work.lookup(job["number"])
+    issue = read_issue(job["number"])
+    key = binding(cfg, issue)
+    require(eligible(cfg, item) and item["node"] == job["node"] and item["id"] == job["task"]
+            and ("model:smart" in item["labels"]) == job["smart"] and key
+            and key["plan"] == job["plan"] and key["version"] == job["version"]
+            and key["acceptance"] == job["acceptance"], "task, plan, acceptance or routing changed")
+    require(item["stage"] in ("Candidate", "In progress") and all(
+        not b["open"] or work.lookup(b["number"])["stage"] in ("Released", "Verified")
+        for b in item["blocked_by"]), "task blocked or stage changed")
+    if initial:
+        require(item["stage"] == "Candidate" and not item["asked"] and not item["claimed_by"],
+                "task already held or waiting for an answer")
+    else:
+        require(job["acceptance"] and item["claimed_by"] == holder(cfg, job), "lost claim or acceptance")
+    return item, issue
+
+
+def prepare(cfg, job):
+    route(cfg, job["smart"])
+    item, _ = fresh(cfg, job, True)
+    require(not work.pull_requests(merged=False)[0].get(job["task"]), "task already has a PR")
+    path = Path(cfg["root"]) / ".worktrees" / job["task"]
+    require(not path.exists() and not path.parent.is_symlink(), "existing worktree needs a handoff")
+    require(not remote_head(cfg, job) and not pull(cfg, job), "branch or PR already exists")
+    git(cfg["root"], "fetch", remote(cfg), "refs/heads/" + cfg["base"] + ":refs/remotes/origin/" + cfg["base"], authenticated=True)
+    item, _ = fresh(cfg, job, True)
+    work.personal_claim(work.require(work.schema()), item, holder(cfg, job), None)
+    accepted = plan.accounts.acceptance(read_issue(job["number"])["comments"])
+    require(accepted and accepted["user_id"] == cfg["owner"], "acceptance missing")
+    if not job["acceptance"] and cfg["accept"]:
+        job["acceptance"] = accepted["id"]
+    fresh(cfg, job)
+    git(cfg["root"], "worktree", "add", "-b", branch(job), str(path), "origin/" + cfg["base"])
+    return dict(job, path=str(path), base=git(path, "rev-parse", "HEAD"))
+
+
+def check_path(cfg, job):
+    path = Path(cfg["root"]) / ".worktrees" / job["task"]
+    require(str(path) == job["path"] and path.resolve() == path and git(path, "branch", "--show-current") == branch(job)
+            and git(path, "rev-parse", "--show-toplevel") == str(path), "wrong working tree")
+    return path
+
+
+def pull(cfg, job, *, created=False):
+    rows = gate.gh_json(["pr", "list", "--head", branch(job), "--state", "all", "--json",
+                         "number,state,url,headRefOid,headRefName,baseRefName,author,isDraft,isCrossRepository,"
+                         "closingIssuesReferences,title,autoMergeRequest,reviewDecision"])
+    if created and (not rows or not rows[0]["closingIssuesReferences"]):
+        # The relationship can be indexed after the PR itself. Retry only the read.
+        time.sleep(5)
+        return pull(cfg, job)
+    if not rows:
+        require(not job.get("pr"), "tracked PR missing")
+        return None
+    require(len(rows) == 1, "ambiguous branch history")
+    pr = rows[0]
+    refs = pr["closingIssuesReferences"]
+    require(not pr["isCrossRepository"] and pr["headRefName"] == branch(job) and pr["baseRefName"] == cfg["base"]
+            and pr["author"]["login"].lower() == cfg["login"].lower() and pr["title"].endswith("(" + job["task"] + ")")
+            and len(refs) == 1 and plan.closing(refs, cfg["repo"]) == [job["number"]]
+            and (not job.get("pr") or job["pr"] == pr["number"]), "PR requires a supervised handoff")
+    require(not pr.get("autoMergeRequest") and not pr["isDraft"], "PR is a draft or already armed for merge")
+    return pr
+
+
+def controls(cfg, job):
+    item, issue = fresh(cfg, job)
+    path = check_path(cfg, job)
+    require(git(path, "rev-parse", "HEAD") == job["base"], "local HEAD changed outside this run")
+    pr = pull(cfg, job)
+    require((not pr and not job.get("pr")) or (pr and pr["state"] == "OPEN" and pr["headRefOid"] == job["base"]),
+            "head moved or PR closed")
+    return item, issue, pr
+
+
+def feedback(cfg, job, pr):
+    number = pr["number"]
+    reviews = gate.gh_pages("repos/{owner}/{repo}/pulls/" + str(number) + "/reviews")
+    pending = gate.pending_comments(gate.pull_comments(number, reviews), (), cfg["owner"])
+    comments = [{"revision": gate.revision(c), "body": gate.text(c)[:4000]} for c in pending]
+    require(all(c["revision"] for c in comments), "unreadable comment revision")
+    head = pr["headRefOid"]
+    checks = work.api([f"repos/{cfg['repo']}/commits/{head}/check-runs?per_page=100"])
+    require(checks["total_count"] <= 100, "too many checks")
+    failures, reviewed, ci = [], False, False
+    for c in checks["check_runs"]:
+        if c["name"] == "Review" and c["app"]["slug"] == cfg["slug"]:
+            if not plan.keyed_to(c["external_id"], job["version"], job["plan"]):
+                continue
+            reviewed = c["conclusion"] == "success"
+            if c["conclusion"] == "failure":
+                marker = "sheriff-review sha=" + head
+                verdict = next((r["body"] for r in reversed(reviews) if gate.is_bot(r)
+                                and plan.bare(gate.author(r)) == cfg["slug"] and marker in gate.text(r)), "")
+                require("stage=budget " not in verdict and "verdict=blocked" in verdict, "review budget or provider needs attention")
+                failures.append(verdict[:6000])
+        elif c["conclusion"] in ("timed_out", "action_required", "startup_failure", "cancelled"):
+            raise Error("check needs a human retry: " + c["name"])
+        elif c["conclusion"] == "failure":
+            failures.append(c["name"] + " " + str(c.get("html_url")))
+        elif c["name"] == "check" and c["app"]["slug"] == "github-actions":
+            ci = c["conclusion"] == "success"
+    statuses = gate.gh_pages(f"repos/{{owner}}/{{repo}}/commits/{head}/statuses")
+    merge = next((s["state"] for s in statuses if s["context"] == gate.MERGE_CONTEXT and
+                  plan.bare((s.get("creator") or {}).get("login")) == cfg["slug"]), None)
+    threads = work.gql("""query($owner:String!,$name:String!,$number:Int!){
+        repository(owner:$owner,name:$name){pullRequest(number:$number){
+        reviewThreads(first:100){pageInfo{hasNextPage} nodes{isResolved}}}}}""",
+                       dict(work.names(), number=number))["repository"]["pullRequest"]["reviewThreads"]
+    unresolved = threads["pageInfo"]["hasNextPage"] or any(not t["isResolved"] for t in threads["nodes"])
+    return dict(comments=comments, failures=failures, requested=gate.changes_requested(reviews),
+                unresolved=unresolved, gate=merge, reviewed=reviewed, ci=ci)
+
+
+def inspect(cfg, job):
+    if job.get("pr"):
+        pr = pull(cfg, job)
+        if pr["state"] != "OPEN":
+            return {"action": "stop", "reason": pr["state"]}
+    item, issue, pr = controls(cfg, job)
+    messages = issue["comments"]
+    answer = ""
+    if item["asked"]:
+        index = next((i for i in reversed(range(len(messages))) if
+                      messages[i]["user_id"] == cfg["owner"] and question_tag(job) in messages[i]["body"]), None)
+        require(index is not None, "another question is open")
+        answer = next((m["body"] for m in messages[index + 1:] if m["user_id"] == cfg["owner"]
+                       and not m["edited"] and not m["bot"] and not m["body"].strip().startswith("/sheriff")), "")
+        if not answer:
+            return {"action": "wait"}
+    evidence = feedback(cfg, job, pr) if pr else {}
+    if pr and not answer and not evidence["comments"] and not evidence["failures"]:
+        ready = (evidence["gate"] == "success" and evidence["ci"] and evidence["reviewed"]
+                 and not evidence["unresolved"] and not evidence["requested"])
+        return dict(action="wait", ready=ready, checks=evidence)
+    evidence["answer"] = answer
+    actionable = [job["base"], answer, evidence.get("comments"), evidence.get("failures")]
+    key = hashlib.sha256(json.dumps(actionable, sort_keys=True).encode()).hexdigest()
+    route(cfg, job["smart"])
+    current = plan.current_plan(messages, cfg["slug"])
+    return dict(action="code", key=key, issue=issue["title"], description=issue["body"][:6000],
+                plan=current["body"], evidence=evidence,
+                installer="gh sheriff workers install --help\n" + subprocess.check_output(
+                    [sys.executable, "-I", __file__, "install", "--help"], text=True))
+
+
+def question_tag(job):
+    return "<!-- sheriff-question " + str(job["plan"]) + " -->"
+
+
+def ask(cfg, job, question):
+    item, issue, _ = controls(cfg, job)
+    if item["asked"] and any(c["user_id"] == cfg["owner"] and question_tag(job) in c["body"] for c in issue["comments"]):
+        return {"asked": True}
+    require(not item["asked"], "question already open")
+    require(not any(question_tag(job) in c["body"] for c in issue["comments"]), "additional decision needs supervision")
+    return work.ask(item, plan.escape(question) + "\n\n" + question_tag(job), [cfg["login"]], False)
+
+
+def publish(cfg, job, result, evidence, tested):
+    path = check_path(cfg, job)
+    require(git(path, "write-tree") == tested and not git(path, "diff", "--name-only"), "untested changes")
+    head = git(path, "rev-parse", "HEAD")
+    if head != job["base"]:
+        # A previous attempt may have committed, pushed, or even opened the PR.
+        require(git(path, "show", "-s", "--format=%P", head) == job["base"]
+                and git(path, "rev-parse", "HEAD^{tree}") == tested, "unexpected local commit")
+    item, _ = fresh(cfg, job)
+    require(not item["asked"], "still waiting for a decision")
+    pr = pull(cfg, job)
+    require(not pr or (pr["state"] == "OPEN" and pr["headRefOid"] in (job["base"], head)), "PR changed")
+    changed = tested != git(path, "rev-parse", job["base"] + "^{tree}")
+    require(changed or pr, "no initial change to publish")
+    title = "chore: " + item["title"][:150] + " (" + job["task"] + ")"
+    if changed:
+        require(not git(path, "diff", "--name-only", job["base"], tested, "--", ".github/workflows"), "workflow edits need supervision")
+        if head == job["base"]:
+            git(path, "commit", "-m", title)
+            head = git(path, "rev-parse", "HEAD")
+        require(git(path, "rev-parse", head + "^{tree}") == tested, "tested tree changed")
+        upstream = remote_head(cfg, job)
+        if upstream != head:
+            require(upstream == (job["base"] if pr else None), "remote head changed")
+            item, _ = fresh(cfg, job)
+            require(not item["asked"] and pull(cfg, job) == pr, "question or PR changed before push")
+            work.claim(work.require(work.schema()), item, holder(cfg, job))
+            git(path, "push", remote(cfg), head + ":refs/heads/" + branch(job), authenticated=True)
+    if not pr:
+        fresh(cfg, job)
+        require(not work.pull_requests(merged=False)[0].get(job["task"]) and remote_head(cfg, job) == head, "recheck branch and linked PRs")
+        body = "Implemented the linked Sheriff plan. Local project checks passed.\n\nCloses #" + str(job["number"])
+        gate.gh(["pr", "create", "--base", cfg["base"], "--head", branch(job), "--title", title, "--body", body])
+    pr = pull(cfg, job, created=not pr)
+    require(pr and pr["headRefOid"] == head and pr["state"] == "OPEN", "confirm the new PR head manually")
+    updated = dict(job, base=head, pr=pr["number"], prUrl=pr["url"])
+    for reply in result["answers"]:
+        require(reply["revision"] in [c["revision"] for c in evidence.get("comments", [])], "unexpected reply target")
+        controls(cfg, updated)
+        pending = feedback(cfg, updated, pr)["comments"]
+        if any(c["revision"] == reply["revision"] for c in pending):
+            answer = plan.escape(reply["answer"].strip())
+            require(answer, "empty answer")
+            text = answer + "\n\n<!-- sheriff-answer " + reply["revision"] + " -->"
+            work.api([f"repos/{cfg['repo']}/issues/{pr['number']}/comments", "-f", "body=" + text])
+    return updated
+
+
+def test(cfg, job, files):
+    path = check_path(cfg, job)
+    require(not cfg["observe"] and cfg["check"], "testing disabled")
+    require(git(path, "rev-parse", "HEAD") == job["base"], "agent must leave the commit to Sheriff")
+    if files:
+        require(all(f and not f.startswith(("/", ".", "-")) and ".." not in Path(f).parts and
+                    not any(p.startswith(".env") for p in Path(f).parts) for f in files), "unexpected file path")
+        git(path, "--literal-pathspecs", "add", "--", *files)
+    staged = git(path, "diff", "--cached", "--name-only").splitlines()
+    require(set(staged) == set(files) and not git(path, "diff", "--name-only")
+            and not git(path, "ls-files", "--others", "--exclude-standard"), "file list differs from edits")
+    tree = git(path, "write-tree")
+    result = subprocess.run(cfg["check"], cwd=path, env=clean_env(), capture_output=True, timeout=900)
+    if result.returncode:
+        # Keep test output out of workflow journals. The agent can inspect failures locally.
+        return {"failed": True}
+    require(tree == git(path, "write-tree") and not git(path, "diff", "--name-only"), "checks changed tracked files")
+    return {"tree": tree}
+
+
+def run(op, payload):
+    cfg = json.loads((HERE / "config.json").read_text())
+    job = payload.get("job", {})
+    if op == "test":
+        return test(cfg, job, payload["files"])
+    user, info = configure(cfg["repo"])
+    require((user["id"], user["login"], info["id"], info["default_branch"]) ==
+            (cfg["owner"], cfg["login"], cfg["repoId"], cfg["base"]), "writer, repository or base changed")
+    if op == "scan":
+        return scan(cfg)
+    require(not cfg["observe"], "paused in observation mode")
+    require(work.variable("SHERIFF_PERSONAL") == "on" and work.variable("SHERIFF_PLAN") == "on"
+            and work.variable("SHERIFF_APP_SLUG") == cfg["slug"], "Sheriff settings changed")
+    require(work.ID_RE.fullmatch(job["task"]), "invalid task ID")
+    if op == "prepare":
+        return prepare(cfg, job)
+    if op == "inspect":
+        return inspect(cfg, job)
+    if op == "clear":
+        state = inspect(cfg, job)
+        require(state.get("key") == payload["key"] and state["evidence"]["answer"], "no current answer")
+        return work.ask(work.lookup(job["number"]), "", [], True)
+    if op == "ask":
+        return ask(cfg, job, payload["question"])
+    if op == "publish":
+        return publish(cfg, job, payload["result"], payload["evidence"], payload["tree"])
+    raise Error("unknown worker action")
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="gh sheriff workers")
+    commands = parser.add_subparsers(dest="cmd", required=True)
+    add = commands.add_parser("install", help="install one local T3 workflow using your personal GitHub account")
+    add.add_argument("--dry-run", action="store_true", help="check the writer and print the proposed setup without writing")
+    add.add_argument("--observe", action="store_true", help="scan without starting agents or writing to GitHub")
+    add.add_argument("--login", help="expected personal GitHub login")
+    add.add_argument("--accept-own", action="store_true", help="allow claims to accept your own issues and future AI costs")
+    add.add_argument("--only", type=int, help="restrict the pilot to this issue number")
+    add.add_argument("--check", help="test program with arguments, run without a shell in the task worktree")
+    add.add_argument("--model", default=DEFAULT, help="T3 provider instance and model, separated by a colon")
+    add.add_argument("--smart", default="", nargs="?", const=SMART, help="enable the model:smart route")
+    add.add_argument("--runtime-mode", choices=("auto", "auto-accept-edits", "approval-required", "full-access"),
+                     default="auto", help="T3 agent permissions. Only enable full access on a trusted host.")
+    add.add_argument("--slots", type=int, choices=range(1, 5), default=1)
+    add.add_argument("--refs", help="absolute Vaultwarden refs file for GH_TOKEN, used only for GitHub operations")
+    runtime = commands.add_parser("run", help=argparse.SUPPRESS)
+    runtime.add_argument("op")
+    args = parser.parse_args()
+    if args.cmd == "install":
+        if args.refs:
+            refs = Path(args.refs).resolve(strict=True)
+            args.refs = str(refs)
+            entries = [s for s in refs.read_text().splitlines() if s.strip() and not s.startswith("#")]
+            require(len(entries) == 1 and entries[0].startswith("GH_TOKEN=vw://"), "expected a GH_TOKEN Vaultwarden reference")
+            if not os.environ.get("SHERIFF_WRITER_CHECK"):
+                os.environ["SHERIFF_WRITER_CHECK"] = "1"
+                os.environ["VW_RUN_LOCK_TIMEOUT_S"] = "60"
+                os.execvp("vw-run", ["vw-run", "--env-file=" + args.refs, "--", sys.executable, "-I", __file__, *sys.argv[1:]])
+        result = install(args)
+    else:
+        result = run(args.op, json.load(sys.stdin))
+    print(json.dumps(result, indent=2))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (Error, gate.GateError, plan.PlanError, OSError, subprocess.TimeoutExpired) as exc:
+        sys.exit(str(exc)[:400])

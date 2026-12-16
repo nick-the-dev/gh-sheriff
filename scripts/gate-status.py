@@ -6,6 +6,7 @@ SHERIFF_PLAN=on the gate also waits for the App's current plan on the pull reque
 With SHERIFF_MERGE_MODE=bundle up to SHERIFF_BUNDLE_MAX merged pull requests wait for one deploy instead of one."""
 import argparse
 import datetime
+import hashlib
 import http.client
 import importlib.util
 import json
@@ -23,6 +24,7 @@ _PLAN_SPEC.loader.exec_module(planner)
 
 MERGE_CONTEXT = "Merge gate"
 ACK_RE = re.compile(r"<!--\s*sheriff-ack\s*-->")
+ANSWER_RE = re.compile(r"<!-- sheriff-answer ([a-f0-9]{64}) -->")
 COMMAND_RE = re.compile(r"\s*/sheriff (?:review|plan|replan\s+\S.*)\s*", re.S)
 DEPLOYING = ("has not concluded", "production does not serve the default branch", "no deploy run for the default branch")
 TRANSIENT = DEPLOYING + ("needs a Sheriff", "could not read the plan", "waiting for a successful deploy")
@@ -124,17 +126,59 @@ def trailer(body, pattern):
     return pattern.fullmatch(lines[-1]) if lines else None
 
 
-def unanswered(comments, listed):
+def revision(comment):
+    # REST node IDs distinguish issue comments, reviews and inline comments.
+    if not comment.get("node_id") or not active(comment):
+        return None
+    data = [comment["node_id"], active(comment).isoformat(), text(comment)]
+    return hashlib.sha256(json.dumps(data).encode()).hexdigest()
+
+
+def personal_author(number, view):
+    refs = view.get("closingIssuesReferences") or []
+    linked = planner.closing(refs, setting("GH_REPO"))
+    if len(refs) != 1 or len(linked) != 1:
+        return None
+    try:
+        issue = planner.read_issue(linked[0], gh_json)
+    except planner.PlanError as exc:
+        raise GateError("cannot verify the accepted owner") from exc
+    if not issue or planner.plannable(issue):
+        return None
+    accepted = planner.accounts.acceptance(issue["comments"])
+    if not accepted:
+        return None
+    pr = gh_json(["api", "repos/{owner}/{repo}/pulls/" + str(number)])
+    user = pr.get("user") or {}
+    if (user.get("type") == "User" and user.get("id") == accepted["user_id"]
+            and (pr.get("head") or {}).get("sha") == view.get("headRefOid")):
+        return user["id"]
+    return None
+
+
+def pending_comments(comments, listed, owner=None):
     acks = [created(comment) for comment in comments if acknowledger(comment, listed) and trailer(text(comment), ACK_RE)]
     acks = [moment for moment in acks if moment is not None]
     acked = max(acks) if acks else None
-    pending = []
+    pending, answered = [], set()
     for comment in comments:
         if acknowledger(comment, listed) or COMMAND_RE.fullmatch(text(comment)):
+            continue
+        marker = trailer(text(comment), ANSWER_RE)
+        if (owner and marker and (comment.get("user") or {}).get("id") == owner
+                and len(lines_of(text(comment))) > 1 and created(comment) and created(comment) == active(comment)):
+            answered.add(marker.group(1))
             continue
         moment = active(comment)
         if moment is not None and acked is not None and moment < acked:
             continue
+        pending.append(comment)
+    return [c for c in pending if revision(c) not in answered]
+
+
+def unanswered(comments, listed, owner=None):
+    pending = []
+    for comment in pending_comments(comments, listed, owner):
         url = comment.get("html_url")
         pending.append(author(comment) + (" " + url if isinstance(url, str) and url else ""))
     return pending
@@ -229,14 +273,14 @@ def bundle_production(version_url, health_url, workflow, branch):
 
 
 def merge_status(number, comments, prod_failures, listed, override, decision="", prod_checked=True, plan_failure="", plan_note="",
-                 bundled=False):
+                 bundled=False, owner=None):
     overridden = override == str(number)
     failures = [] if overridden else list(prod_failures)
     if plan_failure:
         failures.append(plan_failure)
     if decision == "CHANGES_REQUESTED":
         failures.append("a reviewer requested changes")
-    failures.extend("unacknowledged comment from " + item for item in unanswered(comments, listed))
+    failures.extend("unacknowledged comment from " + item for item in unanswered(comments, listed, owner))
     if not failures:
         suffix = "; " + plan_note if plan_note else ""
         if overridden:
@@ -357,13 +401,16 @@ def judge(number, prod_failures, listed, override, dry_run, prod_checked=True, d
         reviews = gh_pages("repos/{owner}/{repo}/pulls/" + str(number) + "/reviews")
         comments = pull_comments(number, reviews)
         plan_failure, plan_note = plan_gate(number, view, planner.bare(setting("GH_ACTOR_LOGIN")))
+        owner = None
+        if planning and setting("SHERIFF_PERSONAL") == "on" and any(trailer(text(c), ANSWER_RE) for c in comments):
+            owner = personal_author(number, view)
     except GateError as exc:
         if not quiet:
             post(head, MERGE_CONTEXT, "error", "cannot read this pull request: " + str(exc), dry_run)
         raise
     decision = "CHANGES_REQUESTED" if changes_requested(reviews) else ""
     state, description = merge_status(number, comments, prod_failures, listed, override, decision, prod_checked, plan_failure, plan_note,
-                                      bundling(setting("SHERIFF_MERGE_MODE")))
+                                      bundling(setting("SHERIFF_MERGE_MODE")), owner)
     return {"pr": number, "head": head, "state": state, "description": description, "quiet": quiet,
             "current": None if quiet else current_statuses(head)}
 

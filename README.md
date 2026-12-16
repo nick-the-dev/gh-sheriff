@@ -387,6 +387,50 @@ only Sheriff's App can post.
 
 ## Recommended setup with T3 Code
 
+### Quiet personal workers
+
+For a repository with personal accounts, planning and task fields, use one local workflow per GitHub
+account and repository. Open the trusted checkout in T3 Code, enable **Settings → Labs → Workflows**,
+and configure your own GitHub CLI login and coding provider. Use the same host and T3 home for installation
+and execution. The installer checks repository access and the configured provider instance. Actual model access
+and quota can still fail when an agent starts.
+
+```sh
+gh sheriff workers install --dry-run
+gh sheriff workers install --observe
+# Pause any old workers and reconcile claims and open PRs before allowing writes.
+gh sheriff workers install --login alex --check 'make check' --only 42
+```
+
+Replace `alex`, the check command and the pilot issue number. Run again without `--only` after the pilot.
+Supply every desired option each time. The check is an executable with arguments, run in the task worktree
+without a shell. Use a trusted wrapper if it needs multiple commands. Checks must work in a fresh checkout.
+To use Vaultwarden, include `--refs /absolute/path/to/worker.refs` on every installation. That file contains
+one `GH_TOKEN=vw://item-name` reference. Keep it outside the checkout. The workflow passes the writer
+credential to its GitHub operations only. Use separate accounts and a trusted machine. A worktree
+isolates changes but cannot sandbox an agent with access to your host.
+
+- The default is accepted tasks only. Adding `--accept-own --login alex` lets your first successful personal
+  claim accept your own unaccepted issues and their future AI costs. See [handoffs](COLLABORATION.md#whose-worker-picks-up-a-ready-task).
+- Each five-minute scan uses Sheriff's ready order and checks the owner, current plan, dependencies, labels,
+  claims and open PRs. Empty scans skip without an agent. The board mirrors task state.
+- The default coding route is `opencode:opencode-go/deepseek-v4.1-flash`. Override it with `--model instance:model`.
+  Tasks labeled `model:smart` wait unless you add `--smart` (Claude Opus 5.5) or `--smart instance:model`.
+  Start with one slot. `--slots` permits up to four total, three ordinary and one smart. Keep the default
+  permission mode unless you have explicitly approved a different T3 runtime for this checkout.
+- The workflow uses `.worktrees/<ID>` and `ai/<ID>`. It verifies ownership before paid work and publishing,
+  checks the tested tree, and waits for feedback without a coding slot. It never authorizes someone else's
+  PR, unlocks review rounds, merges or supplies release evidence. Reconcile an uncertain claim before retrying.
+- In the command palette choose **Open workflows**. **All runs** shows steps and **Needs you** lists questions.
+  Use `t3 workflow list --status skipped` to see idle scans. Resume a paused step only after resolving its cause.
+  A closed PR ends the run. A reopened issue or handoff requires inspection before starting again.
+- Reinstall with `--observe` to stop new writes and starts. Cancel or drain active runs, keep edits, and check
+  claims, branches and PRs before restoring a prior schedule. An in-flight operation may finish. Archive an
+  older definition outside the workflow directory only after draining it. Reinstalling the same definition
+  preserves the worker ID and existing runs.
+
+### Scheduled prompt for shared workers
+
 Start with one scheduled worker on a machine you keep online. T3 Code starts the coding agent. Sheriff runs planning
 and review in GitHub Actions. You can also give the prompt below to a coding agent by hand.
 
