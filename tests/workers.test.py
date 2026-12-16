@@ -298,6 +298,27 @@ class Workspace(unittest.TestCase):
             w.ask(cfg, job, "Which way?")
             send.assert_not_called()
 
+    def test_only_the_deliberate_recipient_is_mentioned_even_on_replay(self):
+        data, row = dict(issue, comments=[plan, accept]), dict(item)
+        messages = []
+        def mutate(query, variables):
+            if query == w.work.ADD_LABEL:
+                row["asked"] = True
+            elif query == w.work.COMMENT_MUTATION:
+                messages.append(variables["body"])
+                data["comments"].append(dict(accept, id=3, body=messages[-1]))
+            else:
+                self.fail("unexpected mutation")
+        with patch.object(w, "controls", return_value=(row, data, None)), patch.object(w.work, "label_id", return_value="label"), \
+                patch.object(w.work, "gql", side_effect=mutate), patch.object(w.work, "api") as assign:
+            for _ in range(3):
+                w.ask(cfg, job, "Should @bob or @org/team check? <!-- marker -->")
+            assign.assert_called_once()
+            self.assertEqual(assign.call_args.args[0][-1], "assignees[]=alice")
+        self.assertEqual(len(messages), 1)
+        self.assertTrue(messages[0].startswith("@alice Should @ bob or @ org/team check? &lt;!-- marker -->"))
+        self.assertIn(w.question_tag(job), messages[0])
+
     def test_disabled_provider_stops_before_claim(self):
         with patch.object(Path, "exists", return_value=True), patch.object(Path, "read_text", return_value='{"providerInstances":{}}'), \
                 patch.object(w.work, "personal_claim") as claim, self.assertRaises(w.Error):

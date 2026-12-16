@@ -7,6 +7,14 @@ release is made.
 
 ## [Unreleased]
 
+## [1.15.1] - 2026-12-16
+
+### Fixed
+
+- Keep usernames and teams quoted in worker questions and PR replies from triggering extra mentions.
+  The worker still addresses its question to the accepted owner once. Repeat the local worker install
+  with the same options to refresh the helper. No workflow definition or permission change is needed.
+
 ## [1.15.0] - 2026-12-16
 
 ### Added
@@ -372,7 +380,8 @@ First versioned release. Sheriff is in beta: behaviour, settings and messages ca
   a person set is never changed.
 - Plans and reviews are written in plain language.
 
-[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.15.0...HEAD
+[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.15.1...HEAD
+[1.15.1]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.15.0...v1.15.1
 [1.15.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.14.2...v1.15.0
 [1.14.2]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.14.1...v1.14.2
 [1.14.1]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.14.0...v1.14.1
