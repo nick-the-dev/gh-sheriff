@@ -741,6 +741,18 @@ the project’s workflow settings and run the command with your own login becaus
 
 Board views: Needs human, Blocked, Ready, In flight, Awaiting verification, All open by stage.
 
+**All open by stage** shows open work and keeps merged issues visible through release and
+verification. A closing reference can close the GitHub issue at merge while Sheriff still needs
+a live check. Look in the **Released** column or **Awaiting verification** for those tasks.
+They leave both views when verification closes them with evidence.
+
+Sheriff preserves existing views. To repair an older **All open by stage** view, select the board
+layout, use **Stage** for columns, turn off row grouping and save the filter
+`(is:open OR stage:Released,Merged) -label:decision`. Use `-type:Decision` instead of
+`-label:decision` if the organization uses the Decision issue type. For **Awaiting verification**
+save `stage:Released`. Check the saved results against a closed issue that still needs verification.
+If the GitHub client cannot combine these filters, use the separate **Awaiting verification** view.
+
 ### Picking work
 
 Until a task's pull request opens, nothing shows that someone has started it, so two agents could start the same task.

@@ -7,6 +7,14 @@ release is made.
 
 ## [Unreleased]
 
+## [1.15.5] - 2026-12-16
+
+### Fixed
+
+- Create **All open by stage** as a board with Stage columns. Keep merged issues visible
+  while they await release or verification, even if GitHub already closed them. Existing
+  views stay intact. The README explains how to adjust an older view.
+
 ## [1.15.4] - 2026-12-16
 
 ### Fixed
@@ -409,7 +417,8 @@ First versioned release. Sheriff is in beta: behaviour, settings and messages ca
   a person set is never changed.
 - Plans and reviews are written in plain language.
 
-[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.15.4...HEAD
+[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.15.5...HEAD
+[1.15.5]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.15.4...v1.15.5
 [1.15.4]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.15.3...v1.15.4
 [1.15.3]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.15.2...v1.15.3
 [1.15.2]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.15.1...v1.15.2
