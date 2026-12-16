@@ -7,6 +7,19 @@ release is made.
 
 ## [Unreleased]
 
+## [1.12.0] - 2026-12-16
+
+### Fixed
+
+- Deploy refreshes and targeted pull request or review dispatches now check only issues whose Stage changed.
+  When nothing changed, Sheriff skips the board job. Scheduled runs and dispatches with default inputs
+  still reconcile the full board.
+
+### Upgrading
+
+Run `gh extension upgrade sheriff` and `gh sheriff update`, then merge the workflow update.
+The change is in the caller workflow. Moving the `v1` tag alone cannot update its dispatch rules.
+
 ## [1.11.0] - 2026-12-16
 
 ### Added
@@ -282,7 +295,8 @@ First versioned release. Sheriff is in beta: behaviour, settings and messages ca
   a person set is never changed.
 - Plans and reviews are written in plain language.
 
-[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.11.0...HEAD
+[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.12.0...HEAD
+[1.12.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.11.0...v1.12.0
 [1.11.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.10.1...v1.11.0
 [1.10.1]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.10.0...v1.10.1
 [1.10.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.9.1...v1.10.0

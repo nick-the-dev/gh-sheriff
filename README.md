@@ -596,8 +596,10 @@ built-in `Status`. Changing Status by hand lasts until the next sync. GitHub’s
 
 The state job writes issue fields with the repository token. A separate **Sync project board** job on the default
 branch gets an App token limited to issue read and organization Projects write. It checks opened or retitled issues
-and issues whose Stage changed after pull request activity. The half-hourly schedule and manual Sheriff dispatch
-reconcile the whole board, including closed issues. Enrollment covers issues created since `SHERIFF_WORK_STATE_SINCE`.
+and any issues whose Stage changed. Relay events, deploy refreshes (`after_run`) and targeted pull request or
+review dispatches skip the board job when no Stage changed. Only the half-hourly schedule and a Sheriff dispatch
+with all inputs at their defaults reconcile the whole board, including closed issues.
+Enrollment covers issues created since `SHERIFF_WORK_STATE_SINCE`.
 Archived items and issues from other repositories are left alone. Missing Status options are reported in
 `no_status_option` and fail the board job so you can restore those options and rerun it.
 

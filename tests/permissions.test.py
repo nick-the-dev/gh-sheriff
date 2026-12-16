@@ -94,8 +94,6 @@ class TemplatePermissionTests(unittest.TestCase):
         self.assertIn("needs: state", job)
         self.assertIn("github.event.repository.owner.type == 'Organization'", job)
         self.assertIn("github.event.repository.default_branch", job)
-        self.assertIn("needs.state.outputs.changed", job)
-        self.assertIn("github.event_name != 'workflow_run'", job)
         self.assertEqual(jobs(TEMPLATE)["board"], {"contents": "read"})
         self.assertIn("actions/board@v1", job)
         self.assertIn("SHERIFF_BOARD_APP", job)
@@ -105,6 +103,16 @@ class TemplatePermissionTests(unittest.TestCase):
         self.assertNotIn("checkout", job + action)
         self.assertCountEqual(re.findall(r"--permission (\w+=\w+)", action), ["issues=read", "organization_projects=write"])
         self.assertIn("--enroll-since", action)
+
+    def test_only_schedule_and_untargeted_dispatch_scan_the_whole_board(self):
+        state = " ".join(block(TEMPLATE, "state").split())
+        self.assertIn("board_scope: >- ${{ github.event_name == 'issues' && "
+                      "format('{0} {1}', github.event.issue.number, steps.state.outputs.changed) || "
+                      "(github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && "
+                      "!inputs.after_run && !inputs.pr && !inputs.review)) && 'all' || steps.state.outputs.changed }}", state)
+        board = block(TEMPLATE, "board")
+        self.assertIn("&&\n      needs.state.outputs.board_scope != ''\n", board)
+        self.assertIn("issues: ${{ needs.state.outputs.board_scope != 'all' && needs.state.outputs.board_scope || '' }}", board)
 
     def test_no_job_gets_both_the_app_key_and_a_model_key(self):
         for name in jobs(TEMPLATE):
