@@ -125,6 +125,33 @@ class LockdownTests(unittest.TestCase):
         self.assertEqual(result["usage"]["fable_input"], 7)
         self.assertNotIn("--advisor", reviewers.claude_command("claude-opus-5-5", "prompt"))
 
+    def test_advisor_credit_preflight_falls_back_once_and_rechecks_on_the_next_job(self):
+        denied = mock.Mock(returncode=1, stdout="", stderr="Fable 5.2 as the advisor bills to usage credits, "
+                           "which need to be set up for your account.\nprivate")
+        ok = mock.Mock(returncode=0, stdout=json.dumps({"result": "ok"}))
+        spec = ("claude", "claude-opus-5-5+fable")
+        with mock.patch.object(reviewers.subprocess, "run", side_effect=[denied, ok, ok]) as run:
+            result = reviewers.run(spec, "prompt", ".", {"CLAUDE_CODE_OAUTH_TOKEN": "fixture"}, web=("WebSearch",))
+            fresh = reviewers.run(spec, "prompt", ".", {"CLAUDE_CODE_OAUTH_TOKEN": "new"})
+        first, fallback, later = run.call_args_list
+        self.assertIn("--advisor", first.args[0])
+        self.assertEqual(fallback.args[0], first.args[0][:-2])
+        self.assertEqual(fallback.kwargs, first.kwargs)
+        self.assertEqual(result["usage"]["advisor_credits_unavailable"], 1)
+        self.assertIn("--advisor", later.args[0])
+        self.assertEqual(later.kwargs["env"]["CLAUDE_CODE_OAUTH_TOKEN"], "new")
+        self.assertNotIn("advisor_credits_unavailable", fresh["usage"])
+
+    def test_no_retry_for_provider_output_or_other_errors_even_with_an_advisor(self):
+        message = "Fable 5.2 " + reviewers.ADVISOR_CREDITS
+        for model, status, stdout, stderr in [
+                ("claude-opus-5-5", 1, "", message), ("claude-opus-5-5+fable", 1, "{}", message),
+                ("claude-opus-5-5+fable", 1, "", "Fable: credits low"), ("claude-opus-5-5+fable", 2, "", message)]:
+            fake = mock.Mock(returncode=status, stdout=stdout, stderr=stderr)
+            with mock.patch.object(reviewers.subprocess, "run", return_value=fake) as run, self.assertRaises(reviewers.ReviewerError):
+                reviewers.run(("claude", model), "prompt", ".", {"CLAUDE_CODE_OAUTH_TOKEN": "fixture"})
+            run.assert_called_once()
+
     def test_claude_gets_read_only_tools_and_denied_paths(self):
         command = reviewers.claude_command("claude-opus-5-5", "p")
         self.assertIn("Bash", command[command.index("--disallowedTools"):])

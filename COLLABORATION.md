@@ -208,9 +208,17 @@ If a credential expires, access is revoked or quota runs out, check the reservat
 run. Resolve the cause and reconcile any receipt before retrying. A provider's own paid overage settings
 still apply. Sheriff cannot infer a hard spending cap from its review counts.
 
+When Claude Code refuses the optional Fable advisor at startup because usage credits are unavailable,
+Sheriff runs Opus alone under the same reservation, account and read-only permissions. The plan
+or review says when that happened and the usage record contains `advisor_credits_unavailable: 1`.
+Sheriff stores no decision to skip future advice. A new job reads the current Vaultwarden item and
+tries the configured advisor again. No billing settings change.
+
 A failed plan names its receipt as `plan-ISSUE-VERSION` in the repository's usage directory.
 The operator can compare the receipt's payer, model and run ID with the payer's provider history.
-An existing receipt blocks a second call for that version even after a new command. If the job
+An existing receipt blocks a second call for that version even after a new command. A blocked
+duplicate leaves the original receipt intact and does not count as another planner failure.
+Look at the updated progress comment for the reason. If the job
 failed before the call was reserved, there may be no receipt. Keep the ownership history and
 leave an uncertain receipt in place. Once the operator confirms a retry is safe and the payer
 agrees, follow the runner recovery steps above and request the plan again. Never share raw logs

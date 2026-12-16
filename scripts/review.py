@@ -382,7 +382,9 @@ def run_reviews(args):
 def comment(record):
     head = record["head"]
     first = record["stage"] != "first" and any(step["stage"] == "first" for step in record.get("usage", []))
+    advisor = "".join(reviewers.advisor_note(step.get("usage", {})) for step in record.get("usage", []) if step["stage"] == "final")
     return (planner.ICON + "**Sheriff review** (" + record["stage"] + ", `" + record["model"] + "`, head `" + head[:12] + "`): **" + record["verdict"] + "**\n\n"
+            + advisor
             + (record["body"] or "No findings.").replace("<!--", "&lt;!--")[:COMMENT_LIMIT] + "\n\n"
             + (FIRST_PASS + "\n" if first else "") + "<!-- sheriff-review sha=" + head + " base=" + record["base"]
             + " stage=" + record["stage"] + " model=" + record["model"]

@@ -31,6 +31,7 @@ PR_TASK = re.compile(r"\((" + ID + r")\)$")
 PLAN_MARKER = re.compile(r"<!--\s*sheriff-plan\s+v=(\d+)\s+base=([0-9a-f]{40})(?:\s+superseded-by=(\d+))?\s*-->")
 START_MARKER = re.compile(r"<!--\s*sheriff-plan-start\s+v=(\d+)\s*-->")
 FAILED_MARKER = re.compile(r"<!--\s*sheriff-plan-failed\s+v=(\d+)\s*-->")
+PAUSED_MARKER = "<!-- sheriff-plan-paused -->"
 BUDGET_MARKER = "<!-- sheriff-plan-budget -->"
 DECISION_MARKER = re.compile(r"<!--\s*sheriff-decision\s+v=(\d+)(?:\s+closed-by=(\d+))?\s*-->")
 PLAN_COMMAND = re.compile(r"^\s*/sheriff plan\s*$")
@@ -259,7 +260,12 @@ def run_link():
     return " ([workflow run](" + server + "/" + repo + "/actions/runs/" + run_id + "))" if server and repo and run_id else ""
 
 
-def failure_note(version, why, planned=False, issue=None):
+def failure_note(version, why, planned=False, issue=None, paused=False):
+    if paused:
+        return (f"<!-- sheriff-plan-failed v={version} --> {PAUSED_MARKER}\n"
+                f"**Planning paused before calling the model.** {escape(str(why))[:FAILURE_LIMIT]}" + run_link()
+                + f". Ask the runner operator to check the account and receipt `plan-{issue}-{version}`. "
+                "A repeat command cannot clear a receipt. This pause does not count against the failure limit.")
     body = ("<!-- sheriff-plan-failed v=" + str(version) + " -->\nSheriff could not write plan v" + str(version) + ": "
             + escape(str(why))[:FAILURE_LIMIT])
     if issue is not None and accounts.enabled():
@@ -328,7 +334,7 @@ def plan_comment(record):
     usage = json.dumps({"provider": record["provider"], "model": record["model"], "usage": numbers})
     return ("<!-- sheriff-plan v=" + version + " base=" + record["base"] + " -->\n" + ICON + "**Sheriff plan v" + version + "** (`" + record["model"]
             + "`, default branch `" + record["base"][:12] + "`" + (", replan requested by @" + requester if requester else "") + ")\n\n"
-            + escape(record["text"]).strip() + "\n\n<!-- sheriff-usage " + usage + " -->")
+            + reviewers.advisor_note(numbers) + escape(record["text"]).strip() + "\n\n<!-- sheriff-usage " + usage + " -->")
 
 
 def trusted(login, bot, role, ack):
@@ -399,7 +405,11 @@ def decide(issue, slug, role, ack, unlockers, rounds, now, opened=False, decider
     found = plans(comments, slug)
     latest = max((item["version"] for item in found), default=0)
     plan_at = max((item["created"] for item in found), default="")
-    marks = sorted([(item["created"], "plan") for item in found] + [(c["created"], "failed") for c in mine if FAILED_MARKER.match(first_line(c["body"]))]
+    # Keep a pause as a boundary so the post job cannot dispatch the same
+    # command again. No provider call was made, so it is not another failure.
+    marks = sorted([(item["created"], "plan") for item in found]
+                   + [(c["created"], "paused" if first_line(c["body"]).endswith(PAUSED_MARKER) else "failed")
+                      for c in mine if FAILED_MARKER.match(first_line(c["body"]))]
                    + [(c["created"], "budget") for c in mine if is_budget(c)])
     since = marks[-1][0] if marks else ""
     budgets = sorted((c for c in mine if is_budget(c)), key=lambda c: c["created"])
@@ -652,7 +662,8 @@ def run_plan(args):
         invoke = accounts.runner(reviewers, request.get("account"), check, lambda: operation)
         result = invoke(spec, pathlib.Path(args.prompt).read_text(), args.workdir, turns=args.turns, web=web if spec[0] == "claude" else ())
     except accounts.Paused as exc:
-        record["failure"] = "personal planning paused: " + str(exc)
+        record["paused"] = True
+        record["failure"] = str(exc)
     except reviewers.ReviewerError as exc:
         record["failure"] = "the planner ended without a result: " + str(exc)
     else:
@@ -751,10 +762,14 @@ def post(args):
         why = "overtaken by plan v" + str(newer)
     old = current_plan(issue["comments"], slug)
     if why:
-        patch_comment(args.comment_id, failure_note(args.version, why, bool(old), args.issue))
+        paused = not refused and record is not None and record.get("paused") is True and accounts.enabled()
+        patch_comment(args.comment_id, failure_note(args.version, why, bool(old), args.issue, paused))
         output(posted="false", prs="")
         if refused:
             raise PlanError("the record is refused: " + refused)
+        if newer < args.version:
+            status = "paused before the model call" if paused else "failed"
+            raise PlanError(f"Planning {status}. See the updated comment on issue #{args.issue} for details.")
         return
     patch_comment(args.comment_id, plan_comment(record))
     if old:

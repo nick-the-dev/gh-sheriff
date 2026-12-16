@@ -7,6 +7,17 @@ release is made.
 
 ## [Unreleased]
 
+## [1.15.4] - 2026-12-16
+
+### Fixed
+
+- When Claude Code rejects the optional Fable advisor at startup for missing usage credits,
+  run the same Opus model alone and show the reason in the plan or review. Check again on
+  the next job. Keep the same account, tools and receipt.
+- Fail the posting job when planning fails or pauses without a replacement plan. Explain the
+  outcome in the original progress comment. A blocked duplicate no longer counts as another
+  failed model call.
+
 ## [1.15.3] - 2026-12-16
 
 ### Fixed
@@ -398,7 +409,8 @@ First versioned release. Sheriff is in beta: behaviour, settings and messages ca
   a person set is never changed.
 - Plans and reviews are written in plain language.
 
-[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.15.3...HEAD
+[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.15.4...HEAD
+[1.15.4]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.15.3...v1.15.4
 [1.15.3]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.15.2...v1.15.3
 [1.15.2]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.15.1...v1.15.2
 [1.15.1]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.15.0...v1.15.1

@@ -15,6 +15,7 @@ import tempfile
 CLAUDE_PACKAGE = "@anthropic-ai/claude-code@2.1.330"
 OPENCODE_PACKAGE = "opencode-ai@1.19.5"
 FABLE = "claude-fable-5-2"
+ADVISOR_CREDITS = "as the advisor bills to usage credits, which need to be set up for your account."
 MAX_TURNS = 80
 WEB_MODES = ("search", "allowlist", "any")
 SECRETS = {"claude": "CLAUDE_CODE_OAUTH_TOKEN", "opencode": "OPENCODE_API_KEY"}
@@ -200,11 +201,29 @@ def run(spec, prompt, workdir, environ=None, turns=MAX_TURNS, web=()):
                          "XDG_CACHE_HOME": str(home / "cache"), "OPENCODE_DISABLE_AUTOUPDATE": "1"})
             command = opencode_command(model, prompt)
             parse = opencode_result
+        def execute(command):
+            return subprocess.run(command, cwd=workdir, env=keep, capture_output=True, text=True, errors="replace", check=False)
+
+        # Claude Code rejects the optional advisor before starting Opus. Never
+        # replay a provider result, a timeout or an ambiguous launch failure.
+        skipped_advisor = False
         try:
-            result = subprocess.run(command, cwd=workdir, env=keep, capture_output=True, text=True, errors="replace", check=False)
+            result = execute(command)
+            if (provider == "claude" and advisor and result.returncode == 1 and not result.stdout.strip()
+                    and "Fable" in result.stderr and ADVISOR_CREDITS in result.stderr):
+                skipped_advisor = True
+                result = execute(claude_command(model, prompt, turns, web))
         except OSError as exc:
             raise ReviewerError(f"could not start npm for {provider} (errno {exc.errno})") from None
     if result.returncode:
         raise ReviewerError(f"{provider} exit {result.returncode}, " + process_failure(provider, result))
     text, usage = parse(result.stdout)
+    if skipped_advisor:
+        usage["advisor_credits_unavailable"] = 1
     return {"provider": provider, "model": model, "text": text, "usage": usage}
+
+
+def advisor_note(usage):
+    if usage.get("advisor_credits_unavailable") == 1:
+        return "Opus ran without Fable because the advisor requires usage credits on this account.\n\n"
+    return ""
