@@ -7,6 +7,14 @@ release is made.
 
 ## [Unreleased]
 
+## [1.14.1] - 2026-12-16
+
+### Fixed
+
+- A published worker branch can take a few seconds to appear on its PR. Retry only the read for
+  the new head and closing link. Pause if the result still differs. Reinstall the local worker with
+  the same options to refresh its scripts. The workflow definition and repository permissions are unchanged.
+
 ## [1.14.0] - 2026-12-16
 
 ### Added
@@ -339,7 +347,8 @@ First versioned release. Sheriff is in beta: behaviour, settings and messages ca
   a person set is never changed.
 - Plans and reviews are written in plain language.
 
-[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.14.0...HEAD
+[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.14.1...HEAD
+[1.14.1]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.14.0...v1.14.1
 [1.14.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.13.0...v1.14.0
 [1.13.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.12.0...v1.13.0
 [1.12.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.11.0...v1.12.0

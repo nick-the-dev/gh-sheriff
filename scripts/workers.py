@@ -260,14 +260,22 @@ def check_path(cfg, job):
     return path
 
 
-def pull(cfg, job, *, created=False):
-    rows = gate.gh_json(["pr", "list", "--head", branch(job), "--state", "all", "--json",
-                         "number,state,url,headRefOid,headRefName,baseRefName,author,isDraft,isCrossRepository,"
-                         "closingIssuesReferences,title,autoMergeRequest,reviewDecision"])
-    if created and (not rows or not rows[0]["closingIssuesReferences"]):
-        # The relationship can be indexed after the PR itself. Retry only the read.
-        time.sleep(5)
-        return pull(cfg, job)
+def pull(cfg, job, *, expected=None):
+    query = ["pr", "list", "--head", branch(job), "--state", "all", "--json",
+             "number,state,url,headRefOid,headRefName,baseRefName,author,isDraft,isCrossRepository,"
+             "closingIssuesReferences,title,autoMergeRequest,reviewDecision"]
+    rows = gate.gh_json(query)
+    if expected:
+        # GitHub can briefly return the old head or an unindexed issue link after a successful write.
+        # Only repeat the read. Never retry a push, PR creation or comment here.
+        for delay in (2, 4, 8):
+            if rows and (len(rows) != 1 or rows[0]["state"] != "OPEN" or
+                         (rows[0]["headRefOid"] == expected and rows[0]["closingIssuesReferences"])):
+                break
+            time.sleep(delay)
+            rows = gate.gh_json(query)
+        require(len(rows) == 1 and rows[0]["state"] == "OPEN" and rows[0]["headRefOid"] == expected,
+                "confirm the new PR head manually")
     if not rows:
         require(not job.get("pr"), "tracked PR missing")
         return None
@@ -409,8 +417,7 @@ def publish(cfg, job, result, evidence, tested):
         require(not work.pull_requests(merged=False)[0].get(job["task"]) and remote_head(cfg, job) == head, "recheck branch and linked PRs")
         body = "Implemented the linked Sheriff plan. Local project checks passed.\n\nCloses #" + str(job["number"])
         gate.gh(["pr", "create", "--base", cfg["base"], "--head", branch(job), "--title", title, "--body", body])
-    pr = pull(cfg, job, created=not pr)
-    require(pr and pr["headRefOid"] == head and pr["state"] == "OPEN", "confirm the new PR head manually")
+    pr = pull(cfg, job, expected=head)
     updated = dict(job, base=head, pr=pr["number"], prUrl=pr["url"])
     for reply in result["answers"]:
         require(reply["revision"] in [c["revision"] for c in evidence.get("comments", [])], "unexpected reply target")
