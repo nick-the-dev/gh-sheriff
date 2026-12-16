@@ -443,13 +443,18 @@ def question_tag(job):
     return "<!-- sheriff-question " + str(job["plan"]) + " -->"
 
 
+def worker_message(text):
+    # Only work.ask supplies a deliberate mention. Quoted users and teams are plain text.
+    return re.sub(r"(?<!\w)@(?=[a-zA-Z0-9])", "@ ", plan.escape(text))
+
+
 def ask(cfg, job, question):
     item, issue, _ = controls(cfg, job)
     if item["asked"] and any(c["user_id"] == cfg["owner"] and question_tag(job) in c["body"] for c in issue["comments"]):
         return {"asked": True}
     require(not item["asked"], "question already open")
     require(not any(question_tag(job) in c["body"] for c in issue["comments"]), "additional decision needs supervision")
-    return work.ask(item, plan.escape(question) + "\n\n" + question_tag(job), [cfg["login"]], False)
+    return work.ask(item, worker_message(question) + "\n\n" + question_tag(job), [cfg["login"]], False)
 
 
 def pr_body(job, result):
@@ -500,7 +505,7 @@ def publish(cfg, job, result, evidence, tested):
         controls(cfg, updated)
         pending = feedback(cfg, updated, pr)["comments"]
         if any(c["revision"] == reply["revision"] for c in pending):
-            answer = plan.escape(reply["answer"].strip())
+            answer = worker_message(reply["answer"].strip())
             require(answer, "empty answer")
             text = answer + "\n\n<!-- sheriff-answer " + reply["revision"] + " -->"
             work.api([f"repos/{cfg['repo']}/issues/{pr['number']}/comments", "-f", "body=" + text])
