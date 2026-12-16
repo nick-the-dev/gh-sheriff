@@ -395,14 +395,25 @@ and configure your own GitHub CLI login and coding provider. Use the same host a
 and execution. The installer checks repository access and the configured provider instance. Actual model access
 and quota can still fail when an agent starts.
 
+Run these commands in the repository on the host running T3. You need Git, Python 3, GitHub CLI,
+the T3 CLI and Sheriff v1.14.0 or later. Run `gh auth login` first if this host has no personal GitHub login.
+Use `gh extension upgrade sheriff` instead of the install command if the extension is already present.
+
 ```sh
-gh sheriff workers install --dry-run
-gh sheriff workers install --observe
+gh extension install nick-the-dev/gh-sheriff
+gh api user --jq '[.login, .id]'
+t3 workflow list
+gh sheriff task status --mine --json
+gh sheriff workers install --login alex --dry-run
+gh sheriff workers install --login alex --observe
 # Pause any old workers and reconcile claims and open PRs before allowing writes.
 gh sheriff workers install --login alex --check 'make check' --only 42
 ```
 
-Replace `alex`, the check command and the pilot issue number. Run again without `--only` after the pilot.
+Replace `alex` with the login you verified, `make check` with your test command and `42` with one task
+you have already accepted. A maintainer enrolls your numeric ID for planning and review separately.
+Run again without `--only` after the pilot. If you select a different provider, include `--model instance:model`
+even for observation and dry runs. Keep T3 running on the selected host.
 Supply every desired option each time. The check is an executable with arguments, run in the task worktree
 without a shell. Use a trusted wrapper if it needs multiple commands. Checks must work in a fresh checkout.
 To use Vaultwarden, include `--refs /absolute/path/to/worker.refs` on every installation. That file contains
@@ -421,8 +432,11 @@ isolates changes but cannot sandbox an agent with access to your host.
 - The workflow uses `.worktrees/<ID>` and `ai/<ID>`. It verifies ownership before paid work and publishing,
   checks the tested tree, and waits for feedback without a coding slot. It never authorizes someone else's
   PR, unlocks review rounds, merges or supplies release evidence. Reconcile an uncertain claim before retrying.
-- In the command palette choose **Open workflows**. **All runs** shows steps and **Needs you** lists questions.
-  Use `t3 workflow list --status skipped` to see idle scans. Resume a paused step only after resolving its cause.
+- Click outside the terminal and press **Cmd+K** on macOS or **Ctrl+K** on Windows or Linux.
+  Choose **Open workflows** in the command palette. **All runs** shows steps and **Needs you** lists questions.
+  Use `t3 workflow list --status skipped` to see idle scans and `t3 workflow show RUN_ID` to inspect one.
+  If a task waits, check the selected GitHub login, acceptance, plan, dependencies, labels, existing claim,
+  branch and PR. A model approval can also wait in the agent step. Resolve the cause before resuming.
   A closed PR ends the run. A reopened issue or handoff requires inspection before starting again.
 - Reinstall with `--observe` to stop new writes and starts. Cancel or drain active runs, keep edits, and check
   claims, branches and PRs before restoring a prior schedule. An in-flight operation may finish. Archive an
