@@ -542,7 +542,7 @@ def ensure_secrets(info, names, rotate=False):
 
 
 RELEASE = "v1"
-VERSION = "1.16.0"
+VERSION = "1.16.1"
 SHERIFF_REPO = "nick-the-dev/gh-sheriff"
 FOLLOW_REF = re.compile(r"(nick-the-dev/gh-sheriff/actions/[a-z-]+)@v1 # zizmor: ignore\[unpinned-uses\][^\n]*")
 PINNED_REF = re.compile(r"nick-the-dev/gh-sheriff/actions/[a-z-]+@(v\d+\.\d+\.\d+)")
@@ -1100,13 +1100,35 @@ def find_project(info, title):
 
 
 def view_specs(stage, decision):
-    return (("Needs human", "table", "is:open " + decision, {}),
+    # A closing reference can close the issue before release or live verification.
+    return (("All open by stage", "board", "(is:open OR stage:Released,Merged) -" + decision, {"vertical_group_by": [stage]}),
+            ("Needs human", "table", "is:open " + decision, {}),
             ("Blocked", "table", "is:open is:blocked -" + decision, {"group_by": [stage]}),
             ("Ready", "table", "is:open stage:Candidate -is:blocked", {}),
             ("In flight", "board", 'stage:"In progress",Merged', {"vertical_group_by": [stage]}),
-            ("Awaiting verification", "table", "stage:Released", {}),
-            # A closing reference can close the issue before release or live verification.
-            ("All open by stage", "board", "(is:open OR stage:Released,Merged) -" + decision, {"vertical_group_by": [stage]}))
+            ("Awaiting verification", "table", "stage:Released", {}))
+
+
+CHECK_VIEWS = """query($id:ID!){node(id:$id){... on ProjectV2{views(first:50){nodes{
+ id name number layout filter createdAt updatedAt groupByFields(first:1){totalCount}
+ verticalGroupByFields(first:1){totalCount} sortByFields(first:1){totalCount}}}}}}"""
+DELETE_VIEW = "mutation($id:ID!){deleteProjectV2View(input:{viewId:$id}){clientMutationId}}"
+
+
+def remove_starter_view(project):
+    views = WORK.gql(CHECK_VIEWS, {"id": project["id"]})["node"]["views"]["nodes"]
+    starter = next((v for v in views if v["number"] == 1 and v["name"] == "View 1"), None)
+    if not starter or starter["layout"] != "TABLE_LAYOUT" or starter["filter"]:
+        return
+    if not starter["createdAt"] or starter["createdAt"] != starter["updatedAt"] or any(
+            starter[key]["totalCount"] for key in ("groupByFields", "verticalGroupByFields", "sortByFields")):
+        return
+    if not {spec[0] for spec in view_specs(0, "")} <= {v["name"] for v in views}:
+        say("--  kept 'View 1' because GitHub has not confirmed all the board views")
+        return
+    work_change("remove GitHub's unused 'View 1' tab", DELETE_VIEW, {"id": starter["id"]})
+    if not DRY_RUN:
+        say("ok  removed GitHub's unused 'View 1' tab")
 
 
 def views_path(info, repository, project):
@@ -1114,7 +1136,7 @@ def views_path(info, repository, project):
     return owner + "/projectsV2/" + str(project["number"]) + "/views"
 
 
-def ensure_views(info, repository, project, fields, existing):
+def ensure_views(info, repository, project, fields, existing, *, new_project=False):
     if "Stage" not in fields:
         say("!!  the project has no Stage field, so its views are not created")
         return
@@ -1132,13 +1154,19 @@ def ensure_views(info, repository, project, fields, existing):
             say("!!  cannot create the view '" + name + "': " + str(exc)[:200])
             return
         say("ok  view '" + name + "'")
+    if new_project:
+        try:
+            remove_starter_view(project)
+        except WORK.WorkError as exc:
+            say("--  could not remove GitHub's unused 'View 1' tab: " + str(exc)[:200])
 
 
 def ensure_project(info, title, repository):
     project = find_project(info, title)
+    new_project = project is None
     if project is None and DRY_RUN:
         say("would create the project '" + title + "' for " + info["owner"] + ", linked to " + info["repo"] + ", with the issue fields as columns, "
-            "the views " + ", ".join(spec[0] for spec in view_specs(0, "")) + ", the Stage options in its Status, and the open task issues")
+            "the views " + ", ".join(spec[0] for spec in view_specs(0, "")) + " in place of the default 'View 1', the Stage options in its Status, and the open task issues")
         return None
     if project is None:
         project = WORK.gql(CREATE_PROJECT, {"input": {"ownerId": repository["owner"]["id"], "title": title,
@@ -1159,7 +1187,7 @@ def ensure_project(info, title, repository):
             fields[name] = linked["createProjectV2IssueField"]["projectV2Field"] if linked else {"databaseId": 0, "name": name, "isIssueField": True}
             if linked:
                 say("ok  issue field '" + name + "' added to the project")
-    ensure_views(info, repository, project, fields, {node["name"] for node in detail["views"]["nodes"]})
+    ensure_views(info, repository, project, fields, {node["name"] for node in detail["views"]["nodes"]}, new_project=new_project)
     ensure_status_options(project)
     return project
 

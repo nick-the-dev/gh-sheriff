@@ -7,6 +7,15 @@ release is made.
 
 ## [Unreleased]
 
+## [1.16.1] - 2026-12-16
+
+### Fixed
+
+- On a new project create **All open by stage** first and remove GitHub's untouched
+  **View 1** only after all six Sheriff views exist. Keep existing projects' views intact.
+- Keep the first plan's summary when it mentions a file such as `docs/sheriff.md`.
+  The command filter used to mistake the file path for a Sheriff command.
+
 ## [1.16.0] - 2026-12-16
 
 ### Added
@@ -423,7 +432,8 @@ First versioned release. Sheriff is in beta: behaviour, settings and messages ca
   a person set is never changed.
 - Plans and reviews are written in plain language.
 
-[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.16.0...HEAD
+[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.16.1...HEAD
+[1.16.1]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.16.0...v1.16.1
 [1.16.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.15.4...v1.16.0
 [1.15.4]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.15.3...v1.15.4
 [1.15.3]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.15.2...v1.15.3

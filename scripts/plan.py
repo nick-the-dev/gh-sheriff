@@ -747,7 +747,7 @@ def describe_issue(issue, record, comment_id):
     paragraph = re.split(r"\n\s*\n", section_of(record["text"], "Problem"), maxsplit=1)[0]
     summary = " ".join(paragraph.split())
     # Do not promote mentions, links, task commands or hidden markup into the author's text.
-    if not summary or len(summary) > 600 or re.search(r"[@<>\[\]#]|://|/sheriff\b", summary, re.I):
+    if not summary or len(summary) > 600 or re.search(r"[@<>\[\]#]|://|(?<!\w)/sheriff\b", summary, re.I):
         summary = issue["title"].partition(": ")[2] or issue["title"]
         summary = re.sub(r"([\\`*_{}\[\]()<>#+!|~])", r"\\\1", summary).replace("@", "@ ")
     path = "repos/{owner}/{repo}/issues/" + str(issue["number"])
