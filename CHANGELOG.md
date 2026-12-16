@@ -7,6 +7,25 @@ release is made.
 
 ## [Unreleased]
 
+## [1.14.0] - 2026-12-16
+
+### Added
+
+- Install a personal T3 Workflow with `gh sheriff workers install`. Five-minute scans use no model.
+  The workflow follows one claimed task through local checks, publication and feedback. A person merges.
+- With personal accounts and planning enabled, the accepted PR author can answer a specific comment revision
+  with a marked reply. Ordinary comments still count, including those from the owner.
+
+### Fixed
+
+- Apply personal task filters to questions, replies and every stage. Keep the existing shared view intact.
+- Retry a timed-out runner credential handoff once from a fresh sync before reserving any provider call.
+
+### Upgrading
+
+Update the CLI to use the optional local installer. Existing repository workflows on `@v1` need no new
+permissions or files. See [Quiet personal workers](README.md#quiet-personal-workers) before enabling writes.
+
 ## [1.13.0] - 2026-12-16
 
 ### Added
@@ -320,7 +339,8 @@ First versioned release. Sheriff is in beta: behaviour, settings and messages ca
   a person set is never changed.
 - Plans and reviews are written in plain language.
 
-[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.13.0...HEAD
+[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.14.0...HEAD
+[1.14.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.13.0...v1.14.0
 [1.13.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.12.0...v1.13.0
 [1.12.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.11.0...v1.12.0
 [1.11.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.10.1...v1.11.0

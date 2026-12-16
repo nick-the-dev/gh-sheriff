@@ -162,6 +162,17 @@ authorized T3 Code workers can pick it up automatically. Sam's workers skip it e
 If Alex has no eligible worker online, the task waits. Once Sam explicitly accepts, only Sam's workers
 can resume it automatically, even after a claim is released. An `agent:manual` label still prevents automatic pickup.
 
+For [quiet personal workers](README.md#quiet-personal-workers), each collaborator installs the workflow on
+their own T3 instance with their own login, provider profile and credential references. Run only one installation
+per account and repository. The claim field is advisory. Stop if it changes. Pause the old worker, preserve any
+unpublished work and have the claim holder release it before the recipient accepts and claims the task.
+Changing acceptance leaves the old claim in place. Supervise a handoff with an open PR on the existing branch.
+
+With personal accounts and planning enabled, the accepted owner who also authored the PR can post a substantive
+reply ending with `<!-- sheriff-answer HASH -->` on a line of its own. The worker computes HASH from the target
+comment's GitHub node ID, activity timestamp and body. A new revision needs a new answer. A personal reply
+cannot dismiss a requested change or resolve a conversation. Keep both people out of the global acknowledgment list.
+
 For a worker using the person's own GitHub login, change the [scheduled prompt](README.md#recommended-setup-with-t3-code)
 to run `gh sheriff task status --mine --json` and `gh sheriff task claim <ID> --mine` before work and before
 pushing. The first successful personal claim on your own unowned issue posts your acceptance. Enable this
