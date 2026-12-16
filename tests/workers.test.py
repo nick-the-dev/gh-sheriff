@@ -129,6 +129,16 @@ class Workspace(unittest.TestCase):
             with patch.object(w, "controls", return_value=(item, issue, None)), self.assertRaises(w.Error):
                 w.publish(settings, active, {}, {}, result["tree"])
 
+    def test_pr_reports_real_checks_and_links_only_the_task(self):
+        evidence = "Checked the released CLI with gh sheriff workers install --help."
+        body = w.pr_body(job, {"report": evidence})
+        self.assertIn(evidence, body)
+        self.assertTrue(body.endswith("Closes #4"))
+        for bad in ("", "Closes #42", "fixes owner/repo#123", "/sheriff review", "cc @other",
+                    "Resolves https://example.org/o/r/issues/9", "<!-- sheriff-ack -->"):
+            with self.assertRaises(w.Error):
+                w.pr_body(job, {"report": bad})
+
     def test_publication_waits_for_the_exact_head_and_closing_link(self):
         ref = dict(repository=dict(owner=dict(login="o"), name="r"), number=4)
         pr = dict(number=5, state="OPEN", headRefOid="new", author={"login": "alice"}, baseRefName="trunk",
@@ -167,7 +177,7 @@ class Workspace(unittest.TestCase):
                 pr.append(dict(number=5, url="url", headRefOid=head, state="OPEN"))
                 raise gate.GateError("connection dropped after create")
             def attempt():
-                return w.publish(settings, active, {"answers": []}, {}, tree)
+                return w.publish(settings, active, {"answers": [], "report": "Tested the example."}, {}, tree)
             with patch.object(w, "remote", return_value=remote), patch.object(w, "fresh", return_value=(dict(item, title="ABC: Test"), issue)), \
                     patch.object(w.work, "schema", return_value={"missing": []}), patch.object(w.work, "claim") as claim, \
                     patch.object(w.work, "pull_requests", return_value=({}, None)), patch.object(w, "pull", side_effect=lambda *a, **k: next(iter(pr), None)), \
