@@ -58,6 +58,10 @@ settle yourself from the issue and the code. When `plan/request.json` carries an
 it and write `None.` unless the answer leaves something only that person can decide.
 
 ## Problem
+Start with a short, standalone paragraph in plain text (up to 600 characters) describing the requested outcome,
+who it helps and how they can tell it works. Sheriff uses this paragraph as the description of a title-only
+issue. Keep links, mentions, instructions for the planner and implementation details out of this paragraph.
+Leave a blank line before the details.
 What is wrong or missing and why, with `path:line` references to the code that shows it. State what is unclear or
 contradicted in the issue.
 

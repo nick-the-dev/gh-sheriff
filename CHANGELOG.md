@@ -7,7 +7,13 @@ release is made.
 
 ## [Unreleased]
 
-## [1.15.5] - 2026-12-16
+## [1.16.0] - 2026-12-16
+
+### Added
+
+- After a successful first plan, fill a title-only issue's empty description with a short
+  summary and a link to the plan. Check again for edits before writing. Leave descriptions
+  intact on failures and replans.
 
 ### Fixed
 
@@ -417,8 +423,8 @@ First versioned release. Sheriff is in beta: behaviour, settings and messages ca
   a person set is never changed.
 - Plans and reviews are written in plain language.
 
-[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.15.5...HEAD
-[1.15.5]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.15.4...v1.15.5
+[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.16.0...HEAD
+[1.16.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.15.4...v1.16.0
 [1.15.4]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.15.3...v1.15.4
 [1.15.3]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.15.2...v1.15.3
 [1.15.2]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.15.1...v1.15.2

@@ -140,8 +140,8 @@ provider or npm error code. A 401 points to authentication, a 403 to permissions
 usage or rate limit. An exit code alone cannot tell you whether a credential expired. Sheriff keeps
 raw provider output out of the failure message because it can contain prompts and credentials.
 
-Sheriff replaces the progress comment with the plan or a failure note. The issue description
-stays intact. The model job can succeed by saving a failure record. In v1.15.4 and later the
+Sheriff replaces the progress comment with the plan or a failure note. A failed plan leaves
+the issue description alone. The model job can succeed by saving a failure record. In v1.15.4 and later the
 posting job fails if no plan was produced and no newer plan took its place. A pause before
 the model call consumes no failure round. With [individual billing](COLLABORATION.md#where-the-model-runs),
 ask the operator to check the receipt and reconcile provider usage before another attempt.
@@ -302,6 +302,12 @@ reads only the first form); never Decision issues or pull requests. An issue a p
 characters) plus the issue number, so `Login page broken on mobile` (#57) becomes
 `LOGIN-PAGE-BROKEN-57: Login page broken on mobile`, and the start comment says so. Within a minute of opening it
 carries its ID and "Sheriff is writing plan v1". Issues opened by bots are not renamed.
+
+**Title-only issues.** After posting the first plan, Sheriff fills an empty description with
+the opening paragraph of the plan's Problem section and a link to the original plan. It uses
+the issue title if the paragraph is missing, too long or contains unsafe markup. Sheriff
+checks the description again before writing and leaves existing text alone. Replans stay
+in the comments. The latest plan and its open questions still govern the work.
 
 **Who triggers planning.** A task issue opened by a bot, an admin, a maintainer or a login in `SHERIFF_ACK_AUTHORS` is
 planned at once; for anyone else's, one of them comments `/sheriff plan`. A planned issue is not planned again, and open

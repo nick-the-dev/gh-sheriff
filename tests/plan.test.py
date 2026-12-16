@@ -643,6 +643,42 @@ class PriorityLabelTests(unittest.TestCase):
 class PostTests(StepTests):
     OLD = planned(1)
 
+    def test_title_only_issue_gets_a_short_summary_and_link_after_publication(self):
+        issue = task([reservation(1)])
+        text = CommentTests.RECORD["text"].replace("## Problem\n", "## Problem\nReaders can sign in\non their phone.\n\n")
+        record = dict(CommentTests.RECORD, version=1, text=text)
+        path = "repos/{owner}/{repo}/issues/12"
+        current = {"state": "open", "body": None, "title": issue["title"], "html_url": "https://github.com/o/r/issues/12"}
+        writes = []
+        with mock.patch.object(plan, "read_issue", return_value=issue), mock.patch.object(plan, "output"), \
+                mock.patch.object(plan, "apply_priority"), mock.patch.object(plan, "patch_comment", side_effect=lambda *a: writes.append("plan")), \
+                mock.patch.object(plan, "gh_json", side_effect=lambda a: current if a == ["api", path] else writes.append(a) or []), \
+                mock.patch.dict(os.environ, {"GH_ACTOR_LOGIN": APP + "[bot]", "GH_REPO": "o/r"}), tempfile.TemporaryDirectory() as folder:
+            file = pathlib.Path(folder) / "plan.json"
+            file.write_text(json.dumps(record))
+            code = plan.main(["post", "--record", str(file), "--issue", "12", "--version", "1", "--comment-id", "55"])
+        self.assertEqual(code, 0)
+        self.assertEqual(writes[:2], ["plan", ["api", "-X", "PATCH", path, "-f", "body=Readers can sign in on their phone.\n\n"
+                                               "[Read the original Sheriff plan](https://github.com/o/r/issues/12#issuecomment-55)"]])
+
+    def test_description_is_preserved_if_present_or_added_during_planning(self):
+        record = dict(CommentTests.RECORD, version=1)
+        with mock.patch.object(plan, "gh_json") as gh:
+            plan.describe_issue(dict(task(), body="My own words"), record, 55)
+            plan.describe_issue(task(), CommentTests.RECORD, 55)
+            plan.describe_issue(task(open=False), record, 55)
+            gh.assert_not_called()
+        for change in ({"body": "Just added"}, {"state": "closed"}, {"title": "New request"}):
+            with mock.patch.object(plan, "gh_json", return_value=dict({"body": "", "state": "open", "title": task()["title"]}, **change)) as gh:
+                plan.describe_issue(task(), record, 55)
+                gh.assert_called_once_with(["api", "repos/{owner}/{repo}/issues/12"])
+
+    def test_untrusted_markup_is_not_copied_into_the_issue(self):
+        for paragraph in ("@team", "![x](https://example.org)", "<!-- hidden -->", "/sheriff accept", "x" * 601):
+            with mock.patch.object(plan, "gh_json", return_value={"body": "", "state": "open", "title": task()["title"], "html_url": "u"}) as gh:
+                plan.describe_issue(task(), {"version": 1, "text": "## Problem\n" + paragraph}, 55)
+            self.assertTrue(gh.call_args.args[0][-1].startswith("body=fix login\n\n"))
+
     def test_a_failed_label_write_still_posts_the_plan_with_a_warning(self):
         path = pathlib.Path(tempfile.mkdtemp()) / "plan.json"
         path.write_text(json.dumps(CommentTests.RECORD))
