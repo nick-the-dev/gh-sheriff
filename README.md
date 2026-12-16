@@ -745,7 +745,11 @@ Run `gh sheriff task board-status --enroll-since "$(gh variable get SHERIFF_WORK
 repair with your Projects login. Add `--apply` to write it. For personal repositories, enable GitHub’s Auto-add in
 the project’s workflow settings and run the command with your own login because Apps cannot write user-owned projects.
 
-Board views: Needs human, Blocked, Ready, In flight, Awaiting verification, All open by stage.
+On a new project Sheriff creates **All open by stage** first, followed by Needs human,
+Blocked, Ready, In flight and Awaiting verification. Once GitHub confirms all six views,
+Sheriff removes the untouched starter tab called **View 1**. A customized tab stays.
+On existing projects Sheriff keeps your tabs and their order. If you have an unused
+**View 1**, check the other views first, then delete just that view from its tab menu.
 
 **All open by stage** shows open work and keeps merged issues visible through release and
 verification. A closing reference can close the GitHub issue at merge while Sheriff still needs

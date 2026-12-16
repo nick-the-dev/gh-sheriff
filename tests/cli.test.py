@@ -277,7 +277,7 @@ class ProjectInstallTests(unittest.TestCase):
         self.assertNotIn("createProjectV2(", markers)
         self.assertEqual(markers.count("linkProjectV2ToRepository"), 1)
         self.assertEqual([v["input"]["issueFieldId"] for m, v in calls if m == "createProjectV2IssueField"], ["IF-Verify by", "IF-Next action", "IF-Claimed by"])
-        self.assertEqual([body["name"] for _, body in posted], ["Needs human", "Blocked", "In flight", "Awaiting verification", "All open by stage"])
+        self.assertEqual([body["name"] for _, body in posted], ["All open by stage", "Needs human", "Blocked", "In flight", "Awaiting verification"])
         self.assertTrue(all(args[3] == "users/me/projectsV2/3/views" for args, _ in posted))
         bodies = {body["name"]: body for _, body in posted}
         self.assertEqual((bodies["In flight"]["layout"], bodies["In flight"]["vertical_group_by"]), ("board", [2]))
@@ -295,13 +295,36 @@ class ProjectInstallTests(unittest.TestCase):
         self.assertEqual(created["input"], {"ownerId": "O1", "title": "r work", "repositoryId": "R1"})
         self.assertNotIn("linkProjectV2ToRepository", [m for m, _ in calls])
         self.assertTrue(all(args[3] == "orgs/o/projectsV2/9/views" for args, _ in posted))
-        self.assertEqual(posted[0][1]["filter"], "is:open type:Decision")
-        self.assertEqual(posted[-1][1]["filter"], "(is:open OR stage:Released,Merged) -type:Decision")
+        self.assertEqual(posted[0][1]["filter"], "(is:open OR stage:Released,Merged) -type:Decision")
+        self.assertEqual(posted[1][1]["filter"], "is:open type:Decision")
+        self.assertEqual(calls.count(("node(id", {"id": "P2"})), 2)
+
+    def test_only_the_untouched_starter_is_removed_after_all_six_views_are_confirmed(self):
+        starter = dict(id="starter", number=1, name="View 1", layout="TABLE_LAYOUT", filter=None,
+                       createdAt="now", updatedAt="now", groupByFields={"totalCount": 0},
+                       verticalGroupByFields={"totalCount": 0}, sortByFields={"totalCount": 0})
+        tabs = [dict(number=i, name=spec[0]) for i, spec in enumerate(cli.view_specs(1, "label:decision"), 2)]
+
+        def cleanup(first, others=tabs):
+            with mock.patch.object(cli.WORK, "gql", return_value={"node": {"views": {"nodes": [first] + others}}}) as api, \
+                    mock.patch("sys.stdout", io.StringIO()):
+                cli.remove_starter_view({"id": "project"})
+                return api.call_args_list
+
+        self.assertEqual(cleanup(starter), [mock.call(cli.CHECK_VIEWS, {"id": "project"}), mock.call(cli.DELETE_VIEW, {"id": "starter"})])
+        self.assertEqual(len(cleanup(starter, tabs[:-1])), 1)
+        with mock.patch.object(cli, "DRY_RUN", True):
+            self.assertEqual(len(cleanup(starter)), 1)
+        for edit in ({"number": 8}, {"name": "Custom"}, {"layout": "BOARD_LAYOUT"}, {"filter": "is:open"},
+                     {"updatedAt": "later"}, {"groupByFields": {"totalCount": 1}}, {"sortByFields": {"totalCount": 1}},
+                     {"verticalGroupByFields": {"totalCount": 1}}):
+            with self.subTest(edit=edit):
+                self.assertEqual(len(cleanup(dict(starter, **edit))), 1)
 
     def test_everything_present_changes_nothing(self):
         names = [view[0] for view in cli.view_specs(1, "")]
         project, calls, posted, _ = self.run_project(ORG, [{"id": "P1", "number": 3, "title": "r work", "url": "u"}],
-                                                     [(name, True) for name in ALL_FIELDS], views=names, linked=True)
+                                                     [(name, True) for name in ALL_FIELDS], views=["View 1"] + names, linked=True)
         self.assertEqual(([m for m, _ in calls], posted), (["projectsV2(first", "node(id"], []))
 
     def test_a_project_field_of_the_same_name_blocks_the_views(self):

@@ -673,8 +673,14 @@ class PostTests(StepTests):
                 plan.describe_issue(task(), record, 55)
                 gh.assert_called_once_with(["api", "repos/{owner}/{repo}/issues/12"])
 
+    def test_a_guide_path_is_not_a_command(self):
+        paragraph = "Contributors can find verification instructions in `docs/sheriff.md`."
+        with mock.patch.object(plan, "gh_json", return_value={"body": "", "state": "open", "title": task()["title"], "html_url": "u"}) as gh:
+            plan.describe_issue(task(), {"version": 1, "text": "## Problem\n" + paragraph}, 55)
+        self.assertTrue(gh.call_args.args[0][-1].startswith("body=" + paragraph + "\n\n"))
+
     def test_untrusted_markup_is_not_copied_into_the_issue(self):
-        for paragraph in ("@team", "![x](https://example.org)", "<!-- hidden -->", "/sheriff accept", "x" * 601):
+        for paragraph in ("@team", "![x](https://example.org)", "<!-- hidden -->", "/sheriff accept", "Try `/sheriff plan`.", "x" * 601):
             with mock.patch.object(plan, "gh_json", return_value={"body": "", "state": "open", "title": task()["title"], "html_url": "u"}) as gh:
                 plan.describe_issue(task(), {"version": 1, "text": "## Problem\n" + paragraph}, 55)
             self.assertTrue(gh.call_args.args[0][-1].startswith("body=fix login\n\n"))
