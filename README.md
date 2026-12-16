@@ -443,7 +443,10 @@ isolates changes but cannot sandbox an agent with access to your host.
   permission mode unless you have explicitly approved a different T3 runtime for this checkout.
 - The workflow uses `.worktrees/<ID>` and `ai/<ID>`. It verifies ownership before paid work and publishing,
   checks the tested tree, includes the agent’s task-specific verification in the new PR description,
-  and waits for feedback without a coding slot. A person merges by default. It never authorizes someone else's
+  and waits for feedback without a coding slot. Reports can quote a local test origin such as
+  `http://localhost:4173`. Sheriff displays it as `http[:]//localhost:4173`. It only posts replies to
+  comments it supplied to the agent and checked again before posting.
+  A person merges by default. It never authorizes someone else's
   PR, unlocks review rounds or supplies release evidence. Reconcile an uncertain claim before retrying.
 - Click outside the terminal and press **Cmd+K** on macOS or **Ctrl+K** on Windows or Linux.
   Choose **Open workflows** in the command palette. **All runs** shows steps and **Needs you** lists questions.
