@@ -112,6 +112,96 @@ class Replies(unittest.TestCase):
             self.assertIsNone(gate.personal_author(1, dict(view, closingIssuesReferences=[ref, ref])))
 
 
+class AutoMerge(unittest.TestCase):
+    def setUp(self):
+        self.cfg = dict(cfg, autoMergeDocs=True, ci=["Tests"])
+        self.job = dict(job, autoMergeDocs=True, path="/tree", base="head", pr=5)
+        self.item = dict(item, verify="Release only", priority="P2")
+        self.pr = dict(number=5, headRefOid="head", baseRefOid="base", state="OPEN",
+                       mergeStateStatus="CLEAN", reviewDecision="")
+        self.green = dict(gate="success", ci=True, reviewed=True, requested=False, unresolved=False, failures=[], comments=[])
+        self.info = dict(allow_auto_merge=True, allow_squash_merge=True)
+
+    def test_requires_freshness_pinned_checks_conversations_and_no_bypass(self):
+        group = dict(strict_required_status_checks_policy=True, required_status_checks=[
+            dict(context=name, integration_id=app) for name, app in [("Tests", 15368), ("Review", 42), ("Merge gate", 42)]])
+        rules = [dict(type="required_status_checks", ruleset_id=7, parameters=group),
+                 dict(type="pull_request", ruleset_id=7, parameters=dict(required_review_thread_resolution=True))]
+        detail = dict(enforcement="active", current_user_can_bypass="never")
+        def verify():
+            with patch.object(w.work, "api", side_effect=[rules, detail]), patch.object(w.work, "variable", return_value="42"):
+                return w.merge_protection(cfg, self.info)
+        self.assertEqual(verify(), ["Tests"])
+        for target, key, new in [(self.info, "allow_auto_merge", False), (detail, "current_user_can_bypass", "always"),
+                (group, "strict_required_status_checks_policy", False), (group["required_status_checks"][1], "integration_id", 7),
+                (rules[1]["parameters"], "required_review_thread_resolution", False), (group, "required_status_checks", [])]:
+            with patch.dict(target, {key: new}), self.assertRaises(w.Error):
+                verify()
+
+    def test_full_diff_is_regular_markdown_only(self):
+        def allowed(extra="", base="base"):
+            with patch.object(w, "git", side_effect=[base, ":100644 100644 a b M\tdocs/guide.md" + extra]):
+                return w.ordinary_docs(self.cfg, self.job, self.item, self.pr)
+        self.assertTrue(allowed("\n:000000 100644 a b A\tREADME.md"))
+        self.assertFalse(allowed(base="earlier"))
+        for path in ["a.ts", "docs/run.ts", "docs/AGENTS.md", "docs/sub/Claude.md", "docs/.private/file.md", ".github/X.md"]:
+            self.assertFalse(allowed("\n:100644 100644 a b M\t" + path))
+        for action in ["100644 000000 a b D", "000000 120000 a b A", "100644 100755 a b M"]:
+            self.assertFalse(allowed("\n:" + action + "\tdocs/regular.md"))
+        for target, key, new in [(self.cfg, "autoMergeDocs", False), (self.job, "autoMergeDocs", False),
+                (self.job, "smart", True), (self.item, "verify", "Live check"), (self.item, "priority", "P1"),
+                (self.item, "author_id", 22), (self.item, "asked", True), (self.pr, "mergeStateStatus", "BLOCKED")]:
+            with patch.dict(target, {key: new}):
+                self.assertFalse(allowed())
+
+    def test_rechecks_ownership_review_and_protection_before_native_merge(self):
+        with patch.object(w, "merge_protection", return_value=["Tests"]), patch.object(w, "pull", return_value=self.pr), \
+                patch.object(w, "controls", return_value=(self.item, issue, self.pr)) as live, \
+                patch.object(w, "feedback", return_value=self.green), patch.object(w, "ordinary_docs", return_value=True), \
+                patch.object(gate, "gh") as merge, patch.object(w.work, "api", return_value=dict(merged=True, head=dict(sha="head"))):
+            for key, value in [("gate", "pending"), ("ci", False), ("reviewed", False), ("requested", True), ("unresolved", True)]:
+                with patch.dict(self.green, {key: value}), self.assertRaises(w.Error):
+                    w.merge_docs(self.cfg, self.job, self.info)
+            for state in ("BEHIND", "DIRTY"):
+                with patch.dict(self.pr, mergeStateStatus=state), self.assertRaises(w.Error):
+                    w.merge_docs(self.cfg, self.job, self.info)
+            live.side_effect = w.Error("lost acceptance")
+            with self.assertRaises(w.Error):
+                w.merge_docs(self.cfg, self.job, self.info)
+            live.side_effect = None
+            merge.assert_not_called()
+            self.assertEqual(w.merge_docs(self.cfg, self.job, self.info)["reason"], "MERGED")
+            merge.assert_called_once_with(["pr", "merge", "5", "--repo", "o/r", "--auto", "--squash", "--match-head-commit", "head"])
+            self.pr["state"] = "MERGED"
+            self.assertEqual(w.merge_docs(self.cfg, self.job, self.info)["reason"], "MERGED")
+            merge.assert_called_once()
+
+    def test_intervening_change_does_not_leave_our_merge_armed(self):
+        with patch.object(w, "merge_protection", return_value=["Tests"]), patch.object(w, "inspect", return_value=dict(action="merge")), \
+                patch.object(gate, "gh") as merge, patch.object(w.work, "api") as read:
+            for owner, calls in [(11, 2), (22, 1)]:
+                read.return_value = dict(merged=False, auto_merge=dict(enabled_by=dict(id=owner)))
+                with self.assertRaises(w.Error):
+                    w.merge_docs(self.cfg, self.job, self.info)
+                self.assertEqual(merge.call_count, calls)
+                if owner == 11:
+                    self.assertEqual(merge.call_args.args[0][-1], "--disable-auto")
+                merge.reset_mock()
+
+    def test_review_must_match_the_actual_base_and_plan_and_all_ci_must_pass(self):
+        threads = {"repository": {"pullRequest": {"reviewThreads": {"pageInfo": {"hasNextPage": False}, "nodes": []}}}}
+        review = dict(name="Review", app=dict(slug="judge"), conclusion="success")
+        test = dict(name="Tests", app=dict(slug="github-actions"), conclusion="success")
+        with patch.object(w.work, "REPO", "o/r"), patch.object(gate, "gh_pages", return_value=[]), patch.object(w.work, "gql", return_value=threads), \
+                patch.object(w.work, "api", return_value=dict(total_count=2, check_runs=[review, test])):
+            for base, pid, valid in [("old", 1, False), ("base", 2, False), ("base", 1, True)]:
+                review["external_id"] = w.plan.review_key(base, 1, pid)
+                state = w.feedback(self.cfg, self.job, self.pr)
+                self.assertEqual(state["reviewed"], valid)
+                self.assertTrue(state["ci"])
+            self.assertFalse(w.feedback(dict(self.cfg, ci=["Tests", "Lint"]), self.job, self.pr)["ci"])
+
+
 class Workspace(unittest.TestCase):
     def test_only_the_tested_tree_can_ship(self):
         with tempfile.TemporaryDirectory() as root:
@@ -130,7 +220,7 @@ class Workspace(unittest.TestCase):
                 w.publish(settings, active, {}, {}, result["tree"])
 
     def test_pr_reports_real_checks_and_links_only_the_task(self):
-        evidence = "Checked the released CLI with gh sheriff workers install --help."
+        evidence = "Checked docs/sheriff.md against the released CLI with gh sheriff workers install --help."
         body = w.pr_body(job, {"report": evidence})
         self.assertIn(evidence, body)
         self.assertTrue(body.endswith("Closes #4"))

@@ -7,6 +7,22 @@ release is made.
 
 ## [Unreleased]
 
+## [1.15.0] - 2026-12-16
+
+### Added
+
+- Maintainers can opt into strict branch freshness with `install --strict-checks` or `update --strict-checks`.
+  An optional job name pins that required check to GitHub Actions. Later updates preserve strict freshness.
+- Each personal T3 worker can opt into protected GitHub auto-merge for ordinary release-only Markdown tasks
+  with `--auto-merge-docs`. A person merges by default. The worker checks the review against the base, head and
+  current plan and stops for a supervised branch update if the PR is behind or conflicting.
+
+### Upgrading
+
+Drain active runs and archive the previous local workflow definition outside the workflows folder before
+reinstalling. Keep your existing options. See [the two opt-ins](README.md#optional-automatic-documentation-merges).
+No repository workflow or credential changes are needed.
+
 ## [1.14.2] - 2026-12-16
 
 ### Fixed
@@ -356,7 +372,8 @@ First versioned release. Sheriff is in beta: behaviour, settings and messages ca
   a person set is never changed.
 - Plans and reviews are written in plain language.
 
-[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.14.2...HEAD
+[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.15.0...HEAD
+[1.15.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.14.2...v1.15.0
 [1.14.2]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.14.1...v1.14.2
 [1.14.1]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.14.0...v1.14.1
 [1.14.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.13.0...v1.14.0

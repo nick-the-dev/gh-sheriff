@@ -431,8 +431,8 @@ isolates changes but cannot sandbox an agent with access to your host.
   permission mode unless you have explicitly approved a different T3 runtime for this checkout.
 - The workflow uses `.worktrees/<ID>` and `ai/<ID>`. It verifies ownership before paid work and publishing,
   checks the tested tree, includes the agent’s task-specific verification in the new PR description,
-  and waits for feedback without a coding slot. It never authorizes someone else's
-  PR, unlocks review rounds, merges or supplies release evidence. Reconcile an uncertain claim before retrying.
+  and waits for feedback without a coding slot. A person merges by default. It never authorizes someone else's
+  PR, unlocks review rounds or supplies release evidence. Reconcile an uncertain claim before retrying.
 - Click outside the terminal and press **Cmd+K** on macOS or **Ctrl+K** on Windows or Linux.
   Choose **Open workflows** in the command palette. **All runs** shows steps and **Needs you** lists questions.
   Use `t3 workflow list --status skipped` to see idle scans and `t3 workflow show RUN_ID` to inspect one.
@@ -443,6 +443,46 @@ isolates changes but cannot sandbox an agent with access to your host.
   claims, branches and PRs before restoring a prior schedule. An in-flight operation may finish. Archive an
   older definition outside the workflow directory only after draining it. Reinstalling the same definition
   preserves the worker ID and existing runs.
+
+#### Optional automatic documentation merges
+
+Sheriff v1.15.0 or later offers two separate choices. First, the maintainer enables strict freshness
+for every PR to the default branch. This can require another build and review after a teammate merges.
+Use the name of a real GitHub Actions job that runs on every PR, as displayed in the checks list.
+If that job is already required and pinned to GitHub Actions, omit its name after `--strict-checks`.
+
+```sh
+# New repository with personal planning, review and task tracking
+gh sheriff install --personal --strict-checks "Tests"
+# Or an existing installation
+gh sheriff update --strict-checks "Tests" --dry-run
+gh sheriff update --strict-checks "Tests"
+```
+
+Complete personal account onboarding before the final install. An update that needs workflow file changes
+also needs the [accepted update task](#updates). Future updates retain strict checks. The option never
+enables a worker on another person's machine.
+
+Second, after a supervised pilot, each contributor can choose GitHub native auto-merge for new documentation
+tasks. Repeat your other worker options. Preview first, then repeat without `--dry-run`.
+
+```sh
+gh sheriff workers install --login alex --check 'make check' --auto-merge-docs --dry-run
+```
+
+The worker checks the effective rules at install and merge time. It requires strict freshness, resolved
+conversations, at least one pinned GitHub Actions job, both pinned Sheriff checks, squash merging,
+auto-merge and no writer bypass. All required CI jobs must pass. The plan, claim, accepted owner,
+PR author, reviewed head and base are checked again before the merge.
+
+Only the worker owner's own P2 or P3 issues marked **Release only** qualify, on the ordinary model route.
+The entire diff must add or edit ordinary non-executable Markdown files in `docs/` or the root `README.md`.
+Use letters, numbers, underscores and hyphens for names. Agent instructions, deletions, renames, code,
+live checks and handoffs stay manual. Review the change manually if a branch falls behind or conflicts.
+The worker requests `gh pr merge --auto --squash --match-head-commit` only once GitHub reports the reviewed
+PR clean. If GitHub queues it instead, the worker tries to cancel its own pending request and stops for
+inspection. Check GitHub after interrupted writes. Reinstall without `--auto-merge-docs` to revoke future
+requests. Inspect any in-flight merge before changing ownership. Keep production verification with a person.
 
 ### Scheduled prompt for shared workers
 
@@ -535,9 +575,9 @@ cost, and exits with an error when the share of tokens without cache reads is ab
 
 | Command | Description |
 |---|---|
-| `gh sheriff install` | Set up a repository. Flags: `--repo`, `--issue NUMBER`, `--personal` or `--shared`, `--first-pass`, `--review-model`, `--plan on\|off`, `--merges serial\|bundle`, `--no-work-state`, `--project-name`, `--no-files`, `--no-browser`, `--dry-run`, `--new-key` (store a fresh App key), `--rotate-secrets` (replace reviewer keys), `--updates auto\|pinned`, `--yes` |
+| `gh sheriff install` | Set up a repository. Flags: `--repo`, `--strict-checks [CI_JOB]`, `--issue NUMBER`, `--personal` or `--shared`, `--first-pass`, `--review-model`, `--plan on\|off`, `--merges serial\|bundle`, `--no-work-state`, `--project-name`, `--no-files`, `--no-browser`, `--dry-run`, `--new-key` (store a fresh App key), `--rotate-secrets` (replace reviewer keys), `--updates auto\|pinned`, `--yes` |
 | `gh sheriff avatar` | Set the installed App's icon across its repositories. Use `--repo owner/name` to select the App or `--no-browser` to print the setup links. |
-| `gh sheriff update` | Bring an existing install to this release, keeping every setting you chose. Flags: `--repo`, `--issue NUMBER`, `--dry-run`, `--work-state on\|off`, `--project-name` |
+| `gh sheriff update` | Bring an existing install to this release, keeping every setting you chose. Flags: `--repo`, `--strict-checks [CI_JOB]`, `--issue NUMBER`, `--dry-run`, `--work-state on\|off`, `--project-name` |
 | `gh sheriff doctor` | Check the setup and print what to fix. Flags: `--repo`, `--no-work-state`, `--project-name` |
 | `gh sheriff models` | Choose the cheap and the smart reviewer. Flags: `--repo`, `--first-pass`, `--review-model`, `--rotate-secrets` |
 | `gh sheriff account add` | [Register a collaborator](COLLABORATION.md#runner-setup) in the trusted runner's repository map using numeric IDs and vault item references |

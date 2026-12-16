@@ -10,6 +10,7 @@ import re
 import secrets
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -103,6 +104,24 @@ def configure(repo):
     return user, info
 
 
+def merge_protection(cfg, info):
+    require(info.get("allow_auto_merge") and info.get("allow_squash_merge"), "enable native auto-merge and squash merging")
+    rules = work.api(["repos/" + cfg["repo"] + "/rules/branches/" + cfg["base"]])
+    groups = [r["parameters"] for r in rules if r["type"] == "required_status_checks"]
+    checks = {(c["context"], str(c.get("integration_id"))) for group in groups for c in group["required_status_checks"]}
+    app = work.variable("SHERIFF_APP_ID")
+    ci = sorted(name for name, integration in checks if integration == "15368")
+    require(ci and app.isdigit() and any(g.get("strict_required_status_checks_policy") for g in groups)
+            and any(r["type"] == "pull_request" and r["parameters"].get("required_review_thread_resolution") for r in rules)
+            and {("Review", app), (gate.MERGE_CONTEXT, app)} <= checks,
+            "auto-merge needs strict branch freshness, resolved conversations and pinned CI and Sheriff checks")
+    for rid in {r["ruleset_id"] for r in rules if r["type"] in ("pull_request", "required_status_checks")}:
+        detail = work.api([f"repos/{cfg['repo']}/rulesets/{rid}"])
+        require(detail.get("enforcement") == "active" and detail.get("current_user_can_bypass") == "never",
+                "auto-merge needs active rules without writer bypass")
+    return ci
+
+
 def install(args):
     root = Path(git(".", "rev-parse", "--show-toplevel")).resolve()
     remote = git(root, "remote", "get-url", "origin")
@@ -136,7 +155,11 @@ def install(args):
     cfg = dict(name=name, root=str(root), repo=info["full_name"], repoId=info["id"], base=info["default_branch"],
                owner=user["id"], login=user["login"], slug=slug, accept=args.accept_own, observe=args.observe,
                only=args.only, check=check, normal=profile(args.model), smart=profile(args.smart) if args.smart else None,
-               runtimeMode=args.runtime_mode, slots=args.slots, worker=old.get("worker") or secrets.token_hex(5), refs=args.refs)
+               autoMergeDocs=args.auto_merge_docs, runtimeMode=args.runtime_mode, slots=args.slots,
+               worker=old.get("worker") or secrets.token_hex(5), refs=args.refs)
+    if cfg["autoMergeDocs"]:
+        require(args.login, "name the consenting --login with --auto-merge-docs")
+        cfg["ci"] = merge_protection(cfg, info)
     route(cfg, False)
     if cfg["smart"]:
         route(cfg, True)
@@ -156,7 +179,7 @@ def install(args):
             write(target, content)
     return dict(workflow=str(target), writer=cfg["login"], account=cfg["owner"], repo=cfg["repo"],
                 dry_run=args.dry_run, observe=cfg["observe"], accept_own=cfg["accept"], only=args.only,
-                normal=cfg["normal"], smart=cfg["smart"], slots=cfg["slots"], check=check)
+                auto_merge_docs=cfg["autoMergeDocs"], normal=cfg["normal"], smart=cfg["smart"], slots=cfg["slots"], check=check)
 
 
 def eligible(cfg, item):
@@ -200,7 +223,7 @@ def scan(cfg):
         key = binding(cfg, read_issue(item["number"]))
         if key:
             found.append(dict(number=item["number"], task=item["id"], url=item["url"], node=item["node"],
-                              smart="model:smart" in item["labels"], **key))
+                              smart="model:smart" in item["labels"], autoMergeDocs=cfg.get("autoMergeDocs", False), **key))
             if len(found) == cfg["slots"]:
                 break
     return dict(tasks=found, observing=cfg["observe"])
@@ -263,7 +286,7 @@ def check_path(cfg, job):
 def pull(cfg, job, *, expected=None):
     query = ["pr", "list", "--head", branch(job), "--state", "all", "--json",
              "number,state,url,headRefOid,headRefName,baseRefName,author,isDraft,isCrossRepository,"
-             "closingIssuesReferences,title,autoMergeRequest,reviewDecision"]
+             "closingIssuesReferences,title,autoMergeRequest,reviewDecision,baseRefOid,mergeStateStatus"]
     rows = gate.gh_json(query)
     if expected:
         # GitHub can briefly return the old head or an unindexed issue link after a successful write.
@@ -309,12 +332,13 @@ def feedback(cfg, job, pr):
     head = pr["headRefOid"]
     checks = work.api([f"repos/{cfg['repo']}/commits/{head}/check-runs?per_page=100"])
     require(checks["total_count"] <= 100, "too many checks")
-    failures, reviewed, ci = [], False, False
+    failures, reviewed, passed = [], False, set()
     for c in checks["check_runs"]:
         if c["name"] == "Review" and c["app"]["slug"] == cfg["slug"]:
             if not plan.keyed_to(c["external_id"], job["version"], job["plan"]):
                 continue
-            reviewed = c["conclusion"] == "success"
+            reviewed = (c["conclusion"] == "success" and
+                        c["external_id"] == plan.review_key(pr["baseRefOid"], job["version"], job["plan"]))
             if c["conclusion"] == "failure":
                 marker = "sheriff-review sha=" + head
                 verdict = next((r["body"] for r in reversed(reviews) if gate.is_bot(r)
@@ -325,8 +349,9 @@ def feedback(cfg, job, pr):
             raise Error("check needs a human retry: " + c["name"])
         elif c["conclusion"] == "failure":
             failures.append(c["name"] + " " + str(c.get("html_url")))
-        elif c["name"] == "check" and c["app"]["slug"] == "github-actions":
-            ci = c["conclusion"] == "success"
+        elif c["app"]["slug"] == "github-actions" and c["conclusion"] == "success":
+            passed.add(c["name"])
+    ci = set(cfg.get("ci", ["check"])) <= passed
     statuses = gate.gh_pages(f"repos/{{owner}}/{{repo}}/commits/{head}/statuses")
     merge = next((s["state"] for s in statuses if s["context"] == gate.MERGE_CONTEXT and
                   plan.bare((s.get("creator") or {}).get("login")) == cfg["slug"]), None)
@@ -337,6 +362,26 @@ def feedback(cfg, job, pr):
     unresolved = threads["pageInfo"]["hasNextPage"] or any(not t["isResolved"] for t in threads["nodes"])
     return dict(comments=comments, failures=failures, requested=gate.changes_requested(reviews),
                 unresolved=unresolved, gate=merge, reviewed=reviewed, ci=ci)
+
+
+def ordinary_docs(cfg, job, item, pr):
+    if (not cfg.get("autoMergeDocs") or not job.get("autoMergeDocs") or job["smart"]
+            or item["verify"] != "Release only" or item["priority"] not in ("P2", "P3")
+            or item["author_id"] != cfg["owner"] or item["asked"] or pr["mergeStateStatus"] != "CLEAN"):
+        return False
+    # Inspect the complete reviewed diff, including file modes. Exclude deletes, renames and symlinks.
+    base = pr["baseRefOid"]
+    if git(job["path"], "merge-base", base, job["base"]) != base:
+        return False
+    rows = git(job["path"], "diff", "--raw", "--no-renames", base, job["base"]).splitlines()
+    for row in rows:
+        meta, name = row.split("\t")
+        old, new, _, _, status = meta.split()
+        if (int(new, 8) != (stat.S_IFREG | 0o644) or int(old[1:], 8) not in (0, int(new, 8)) or status not in ("A", "M")
+                or not re.fullmatch(r"README\.md|docs/(?:[\w-]+/)*[\w-]+\.md", name)
+                or Path(name).name.lower() in ("agents.md", "claude.md", "gemini.md", "copilot-instructions.md")):
+            return False
+    return bool(rows)
 
 
 def inspect(cfg, job):
@@ -357,8 +402,12 @@ def inspect(cfg, job):
             return {"action": "wait"}
     evidence = feedback(cfg, job, pr) if pr else {}
     if pr and not answer and not evidence["comments"] and not evidence["failures"]:
+        if pr["mergeStateStatus"] in ("BEHIND", "DIRTY"):
+            return dict(action="help", reason="Branch needs a supervised update from the base branch")
         ready = (evidence["gate"] == "success" and evidence["ci"] and evidence["reviewed"]
-                 and not evidence["unresolved"] and not evidence["requested"])
+                 and not evidence["unresolved"] and not evidence["requested"] and pr["reviewDecision"] != "CHANGES_REQUESTED")
+        if ready and ordinary_docs(cfg, job, item, pr):
+            return dict(action="merge")
         return dict(action="wait", ready=ready, checks=evidence)
     evidence["answer"] = answer
     actionable = [job["base"], answer, evidence.get("comments"), evidence.get("failures")]
@@ -369,6 +418,25 @@ def inspect(cfg, job):
                 plan=current["body"], evidence=evidence,
                 installer="gh sheriff workers install --help\n" + subprocess.check_output(
                     [sys.executable, "-I", __file__, "install", "--help"], text=True))
+
+
+def merge_docs(cfg, job, info):
+    # This is a separate, non-retrying workflow step. Never authorize a future push.
+    require(cfg.get("autoMergeDocs") and job.get("autoMergeDocs"), "auto-merge disabled")
+    require(merge_protection(cfg, info) == cfg["ci"], "required CI changed, repeat worker installation")
+    state = inspect(cfg, job)
+    if state["action"] == "stop":
+        return state
+    require(state["action"] == "merge", "merge eligibility changed")
+    command = ["pr", "merge", str(job["pr"]), "--repo", cfg["repo"]]
+    gate.gh(command + ["--auto", "--squash", "--match-head-commit", job["base"]])
+    current = work.api([f"repos/{cfg['repo']}/pulls/{job['pr']}"])
+    if current["merged"] and current["head"]["sha"] == job["base"]:
+        return dict(action="stop", reason="MERGED")
+    # A concurrent base/check change can cause the CLI to arm a later merge instead.
+    if ((current.get("auto_merge") or {}).get("enabled_by") or {}).get("id") == cfg["owner"]:
+        gate.gh(command + ["--disable-auto"])
+    raise Error("confirm PR state and any pending auto-merge before resuming")
 
 
 def question_tag(job):
@@ -387,7 +455,7 @@ def ask(cfg, job, question):
 def pr_body(job, result):
     report = result.get("report", "").strip()
     require(report and len(report) <= 3000 and not re.search(
-        r"<!--|@|#\d|https?://|/sheriff\b", report, re.I), "provide a short verification report without links or mentions")
+        r"<!--|@|#\d|https?://|/sheriff\b(?!\.md\b)", report, re.I), "provide a short verification report without links or mentions")
     return (report + "\n\nThe configured local project checks passed on the submitted tree."
             + "\n\nCloses #" + str(job["number"]))
 
@@ -477,6 +545,8 @@ def run(op, payload):
         return prepare(cfg, job)
     if op == "inspect":
         return inspect(cfg, job)
+    if op == "merge":
+        return merge_docs(cfg, job, info)
     if op == "clear":
         state = inspect(cfg, job)
         require(state.get("key") == payload["key"] and state["evidence"]["answer"], "no current answer")
@@ -496,6 +566,7 @@ def main():
     add.add_argument("--observe", action="store_true", help="scan without starting agents or writing to GitHub")
     add.add_argument("--login", help="expected personal GitHub login")
     add.add_argument("--accept-own", action="store_true", help="allow claims to accept your own issues and future AI costs")
+    add.add_argument("--auto-merge-docs", action="store_true", help="opt in to native auto-merge of protected release-only documentation")
     add.add_argument("--only", type=int, help="restrict the pilot to this issue number")
     add.add_argument("--check", help="test program with arguments, run without a shell in the task worktree")
     add.add_argument("--model", default=DEFAULT, help="T3 provider instance and model, separated by a colon")
