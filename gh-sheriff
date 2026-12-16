@@ -542,7 +542,7 @@ def ensure_secrets(info, names, rotate=False):
 
 
 RELEASE = "v1"
-VERSION = "1.14.2"
+VERSION = "1.15.0"
 SHERIFF_REPO = "nick-the-dev/gh-sheriff"
 FOLLOW_REF = re.compile(r"(nick-the-dev/gh-sheriff/actions/[a-z-]+)@v1 # zizmor: ignore\[unpinned-uses\][^\n]*")
 PINNED_REF = re.compile(r"nick-the-dev/gh-sheriff/actions/[a-z-]+@(v\d+\.\d+\.\d+)")
@@ -908,7 +908,7 @@ def existing_required_checks(repo, branch):
     return checks
 
 
-def build_ruleset(existing, app_id):
+def build_ruleset(existing, app_id, strict=False):
     required = [{"context": context, **({"integration_id": int(integration)} if integration else {})}
                 for context, integration in sorted(existing.items()) if context not in STATUSES]
     required += [{"context": context, "integration_id": int(app_id)} for context in STATUSES]
@@ -919,7 +919,7 @@ def build_ruleset(existing, app_id):
                       {"type": "pull_request", "parameters": {"required_approving_review_count": 0, "dismiss_stale_reviews_on_push": True,
                                                               "require_code_owner_review": False, "require_last_push_approval": False,
                                                               "required_review_thread_resolution": True}},
-                      {"type": "required_status_checks", "parameters": {"strict_required_status_checks_policy": False,
+                      {"type": "required_status_checks", "parameters": {"strict_required_status_checks_policy": strict,
                                                                         "do_not_enforce_on_create": False,
                                                                         "required_status_checks": required}}]}
 
@@ -962,7 +962,28 @@ def ensure_ruleset(info, app_id, assume_yes=False, create=True):
             say("would create the '" + RULESET + "' ruleset once the gate App exists")
             return
         raise SheriffError("the gate App id is unknown; rerun with the App ID at hand")
-    ruleset = build_ruleset(existing_required_checks(repo, info["branch"]), app_id)
+    detail = gh_json(["api", "repos/" + repo + "/rulesets/" + str(current["id"])]) if current else {}
+    existing = existing_required_checks(repo, info["branch"])
+    for context, integration in required_checks(detail):
+        existing.setdefault(context, integration)
+    strict = info.get("strict_checks")
+    if strict:
+        if strict in STATUSES or (strict in existing and existing[strict] not in (None, 15368)):
+            raise SheriffError("cannot replace the publisher of an existing required check: " + strict)
+        existing[strict] = 15368  # GitHub Actions
+    active = strict is not None or any(r["parameters"].get("strict_required_status_checks_policy")
+                                       for r in detail.get("rules", []) if r["type"] == "required_status_checks")
+    ruleset = build_ruleset(existing, app_id, active)
+    if active:
+        say("..  strict checks require the branch to be up to date before merging")
+        # Tightening freshness must not discard extra review requirements or unrelated rules.
+        for rule in detail.get("rules", []):
+            if rule["type"] == "pull_request":
+                params = ruleset["rules"][2]["parameters"]
+                params.update(rule["parameters"])
+                params.update(dismiss_stale_reviews_on_push=True, required_review_thread_resolution=True)
+            elif rule["type"] not in ("deletion", "non_fast_forward", "required_status_checks"):
+                ruleset["rules"].append(rule)
     checks = ", ".join(c["context"] for c in ruleset["rules"][3]["parameters"]["required_status_checks"])
     if current is None:
         say("..  the '" + RULESET + "' ruleset will require on " + info["branch"] + ": " + checks + "; no bypass, not even for admins")
@@ -972,7 +993,7 @@ def ensure_ruleset(info, app_id, assume_yes=False, create=True):
         created = change("create the '" + RULESET + "' ruleset", ["api", "-X", "POST", "repos/" + repo + "/rulesets", "--input", "-"], json.dumps(ruleset))
         if created:
             say("ok  ruleset '" + RULESET + "' (" + str(created["id"]) + ") is active")
-    elif ruleset_current(gh_json(["api", "repos/" + repo + "/rulesets/" + str(current["id"])]), ruleset):
+    elif ruleset_current(detail, ruleset):
         say("ok  ruleset '" + RULESET + "' is current: " + checks)
     elif change("rewrite the '" + RULESET + "' ruleset to require " + checks,
                 ["api", "-X", "PUT", "repos/" + repo + "/rulesets/" + str(current["id"]), "--input", "-"], json.dumps(ruleset)) is not None or not DRY_RUN:
@@ -1443,7 +1464,7 @@ def install(args):
         raise SheriffError("installing Sheriff needs admin rights on " + info["repo"])
     say("Sheriff for " + info["repo"] + " (" + ("organisation" if info["kind"] == "Organization" else "personal account") + ", default branch " + info["branch"] + ")")
     personal = personal_mode(info, args, new)
-    info.update(issue=args.issue, personal_update=personal and not new)
+    info.update(issue=args.issue, personal_update=personal and not new, strict_checks=args.strict_checks)
     interactive = sys.stdin.isatty() and not args.yes and not DRY_RUN
     ensure_environment(info)
     ensure_environment(info, REVIEW_ENVIRONMENT)
@@ -1503,7 +1524,7 @@ def update(args):
     if not repo_variable(repo, "SHERIFF_APP_SLUG"):
         raise SheriffError("Sheriff is not installed on " + repo + ": run gh sheriff install")
     say("Updating Sheriff on " + repo + " to v" + VERSION + (" (dry run: lines starting with 'would' are the changes; nothing is written)" if DRY_RUN else ""))
-    info.update(issue=args.issue, personal_update=repo_variable(repo, "SHERIFF_PERSONAL").lower() == "on")
+    info.update(issue=args.issue, personal_update=repo_variable(repo, "SHERIFF_PERSONAL").lower() == "on", strict_checks=args.strict_checks)
     ensure_trigger_files(info, pin=update_pin(info, None))
     app_id = repo_variable(repo, "SHERIFF_APP_ID")
     ensure_ruleset(info, int(app_id) if app_id.isdigit() else known_app_id(slug_for(info["owner"])), True, create=False)
@@ -1738,6 +1759,8 @@ def main(argv=None):
     update_parser.add_argument("--project-name", help="the existing board to use with --work-state on, saved as SHERIFF_PROJECT")
     update_parser.add_argument("--dry-run", action="store_true", help="change nothing; print every change update would make")
     for command in (install_parser, update_parser):
+        command.add_argument("--strict-checks", nargs="?", const="", metavar="CI_JOB",
+                             help="require an up-to-date branch and optionally require a named GitHub Actions job")
         command.add_argument("--issue", type=int, help="link the generated pull request to an accepted update task by issue number")
     models_parser = sub.add_parser("models", help="choose the cheap first-pass and the final reviewer")
     models_parser.add_argument("--repo", help="owner/name (default: the repository in the current folder)")

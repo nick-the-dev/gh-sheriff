@@ -896,12 +896,15 @@ class DryRunTests(unittest.TestCase):
 
 
 class RulesetUpdateTests(unittest.TestCase):
-    def run_ruleset(self, current, create=True, dry=False):
+    def run_ruleset(self, current, create=True, dry=False, strict=None):
         calls, out = [], io.StringIO()
+        self.payload = None
         wanted = cli.build_ruleset({}, 42)
 
         def fake(args, stdin=None):
             calls.append(args[:3])
+            if stdin:
+                self.payload = json.loads(stdin)
             if args == ["api", "repos/o/r/rulesets"]:
                 return [{"id": 7, "name": "Sheriff"}] if current is not None else []
             if args == ["api", "repos/o/r/rulesets/7"]:
@@ -910,7 +913,7 @@ class RulesetUpdateTests(unittest.TestCase):
         cli.DRY_RUN = dry
         self.addCleanup(setattr, cli, "DRY_RUN", False)
         with mock.patch.object(cli, "gh_json", fake), mock.patch.object(cli, "existing_required_checks", lambda repo, branch: {}), mock.patch("sys.stdout", out):
-            cli.ensure_ruleset({"repo": "o/r", "branch": "main"}, 42, True, create)
+            cli.ensure_ruleset({"repo": "o/r", "branch": "main", "strict_checks": strict}, 42, True, create)
         return [call for call in calls if "-X" in call], wanted, out.getvalue()
 
     def test_a_current_ruleset_is_not_rewritten(self):
@@ -927,6 +930,23 @@ class RulesetUpdateTests(unittest.TestCase):
     def test_update_never_creates_a_missing_ruleset(self):
         writes, _, out = self.run_ruleset(None, create=False)
         self.assertEqual((writes, "gh sheriff install creates it" in out), ([], True))
+
+    def test_strict_on_creation_pins_ci_and_survives_update_without_flags(self):
+        self.assertEqual(self.run_ruleset(None, strict="Build")[0], [["api", "-X", "POST"]])
+        current = self.payload
+        self.assertEqual(current, cli.build_ruleset({"Build": 15368}, 42, True))
+        self.assertEqual(self.run_ruleset(current, create=False)[0], [])
+
+    def test_tightening_checks_keeps_reviews_and_existing_rules(self):
+        current = cli.build_ruleset({"Build": 15368}, 42)
+        current["rules"][2]["parameters"]["required_approving_review_count"] = 2
+        current["rules"].append(dict(type="required_signatures"))
+        self.assertFalse(self.run_ruleset(current, strict="", dry=True)[0])
+        self.run_ruleset(current, strict="")
+        current["rules"][3]["parameters"]["strict_required_status_checks_policy"] = True
+        self.assertEqual(self.payload, current)
+        with self.assertRaises(cli.SheriffError):
+            self.run_ruleset(cli.build_ruleset({"Build": 12}, 42), strict="Build")
 
 
 class WorkStateSwitchTests(unittest.TestCase):
