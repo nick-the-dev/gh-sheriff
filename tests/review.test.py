@@ -51,6 +51,15 @@ def counts(first=0, final=0, unlocks=0):
 
 
 class StagedReviewTests(unittest.TestCase):
+    def test_errors_identify_the_failed_pass_and_cannot_pass_review(self):
+        error = review.reviewers.ReviewerError("claude exit 1, HTTP 403 permission_error")
+        clean = {"text": "VERDICT: CLEAN", "provider": CHEAP[0], "model": CHEAP[1], "usage": USAGE}
+        for stage, responses in (("first", [error]), ("final", [clean, error])):
+            run = mock.Mock(side_effect=responses)
+            with self.assertRaisesRegex(review.ReviewError, stage + " review failed: .*HTTP 403 permission_error"):
+                review.review_run(7, HEAD, BASE, ".", "prompt", CHEAP, SMART, 3, 3, counts(), False, runner=run)
+            self.assertEqual(run.call_count, len(responses))
+
     def go(self, answers, history, docs=False, first=CHEAP):
         run, calls = runner(answers)
         record = review.review_run(7, HEAD, BASE, ".", "prompt", first, SMART, 3, 3, history, docs, runner=run)

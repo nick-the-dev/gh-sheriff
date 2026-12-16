@@ -79,6 +79,39 @@ class OutputTests(unittest.TestCase):
 
 
 class LockdownTests(unittest.TestCase):
+    def test_cli_errors_keep_only_known_codes_even_on_nonzero_exit(self):
+        private = "private-fixture-must-never-appear"
+        cases = [
+            ("claude", 1, {"is_error": True, "subtype": "success", "api_error_status": 401,
+                           "api_error_type": "authentication_error", "result": private}, "HTTP 401 authentication_error"),
+            ("claude", 0, {"is_error": True, "api_error_status": 403, "api_error_type": "permission_error"},
+             "HTTP 403 permission_error"),
+            ("claude", 1, {"is_error": True, "api_error_type": "rate_limit_error"}, "rate_limit_error"),
+            ("claude", 0, {"subtype": "error_max_turns", "result": private}, "error_max_turns"),
+            ("claude", 1, {"api_error_status": private, "api_error_type": private, "result": "API Error: 401 " + private},
+             "no recognized error code"),
+            ("opencode", 1, {"type": "error", "error": {"name": "APIError", "data": {"statusCode": 429,
+                             "responseBody": private, "message": private}}}, "HTTP 429 APIError"),
+            ("opencode", 0, {"type": "error", "error": {"name": "ProviderAuthError"}}, "ProviderAuthError"),
+            ("opencode", 1, {"type": "error", "error": {"name": private, "data": [private]}}, "no recognized error code"),
+        ]
+        for provider, status, event, expected in cases:
+            fake = mock.Mock(returncode=status, stdout=json.dumps(event), stderr=private)
+            with self.subTest(event=event), mock.patch.object(reviewers.subprocess, "run", return_value=fake):
+                with self.assertRaises(reviewers.ReviewerError) as raised:
+                    reviewers.run((provider, "model"), private, ".", {reviewers.SECRETS[provider]: private})
+                reason = str(raised.exception)
+                self.assertIn(expected, reason)
+                self.assertNotIn(private, reason)
+                if status:
+                    self.assertIn("exit 1", reason)
+
+    def test_cli_startup_failure_is_distinct_from_a_provider_rejection(self):
+        fake = mock.Mock(returncode=1, stdout="", stderr="npm error code ENETUNREACH\nprivate")
+        with mock.patch.object(reviewers.subprocess, "run", return_value=fake):
+            with self.assertRaisesRegex(reviewers.ReviewerError, "npm ENETUNREACH$"):
+                reviewers.run(("claude", "model"), "prompt", ".", {"CLAUDE_CODE_OAUTH_TOKEN": "fixture"})
+
     def test_opus_can_consult_fable_and_reports_combined_usage(self):
         usage = {"claude-opus-5-5": {"inputTokens": 3}, "claude-fable-5-2": {"inputTokens": 7}}
         fake = mock.Mock(returncode=0, stdout=json.dumps({"result": "ok", "modelUsage": usage}))

@@ -217,21 +217,26 @@ def review_run(pr, head, base_sha, workdir, prompt, first_spec, final_spec, firs
     runner = runner or reviewers.run
     steps = plan(counts, first_spec, docs, first_rounds, final_rounds)
     record = {"pr": int(pr), "head": head, "base": base_sha, "usage": [], "docs_only": docs, "plan": plan_version, "plan_id": plan_id}
+
+    def run_pass(stage, spec):
+        try:
+            result = runner(spec, prompt, workdir)
+            verdict, body = verdict_of(result["text"])
+        except (reviewers.ReviewerError, ReviewError) as exc:
+            raise ReviewError(f"{stage} review failed: {exc}") from None
+        record["usage"].append({"stage": stage, "provider": result["provider"], "model": result["model"], "usage": result["usage"]})
+        return dict(record, stage=stage, model=result["model"], verdict=verdict, body=body)
+
     if counts.get("edited"):
         return dict(record, stage="budget", model="none", verdict="blocked",
                     body="An earlier Sheriff review on this pull request was edited, so the rounds already used cannot be counted. "
                          "A maintainer decides: comment `/sheriff review` to allow a fresh review, then push.")
     if steps["first"]:
-        result = runner(first_spec, prompt, workdir)
-        verdict, body = verdict_of(result["text"])
-        record["usage"].append({"stage": "first", "provider": result["provider"], "model": result["model"], "usage": result["usage"]})
-        if verdict == "blocked" or docs:
-            return dict(record, stage="first", model=result["model"], verdict=verdict, body=body)
+        first = run_pass("first", first_spec)
+        if first["verdict"] == "blocked" or docs:
+            return first
     if steps["final"]:
-        result = runner(final_spec, prompt, workdir)
-        verdict, body = verdict_of(result["text"])
-        record["usage"].append({"stage": "final", "provider": result["provider"], "model": result["model"], "usage": result["usage"]})
-        return dict(record, stage="final", model=result["model"], verdict=verdict, body=body)
+        return run_pass("final", final_spec)
     return dict(record, stage="budget", model="none", verdict="blocked",
                 body="Review budget used: " + str(counts["first"]) + " cheap and " + str(counts["final"]) + " final reviews on this "
                      "pull request. A person decides now: comment `/sheriff review` to allow one more final review. It runs on the next push, "
