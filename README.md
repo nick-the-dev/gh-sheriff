@@ -467,6 +467,31 @@ isolates changes but cannot sandbox an agent with access to your host.
   older definition outside the workflow directory only after draining it. Reinstalling the same definition
   preserves the worker ID and existing runs.
 
+#### Optional branch updates
+
+Starting with v1.17.0, a contributor can let their personal T3 worker bring a stale PR up to date.
+Install Git 2.38 or newer. The repository needs the strict checks described below. Each contributor
+chooses independently. Repeat your other options and remove `--dry-run` to enable it.
+
+```sh
+gh sheriff workers install --login alex --check 'make check' --auto-update --dry-run
+```
+
+Only new tasks started with this option qualify. Sheriff checks your login, active claim, acceptance,
+plan, PR author, branch and clean worktree again before asking GitHub to merge the current default
+branch into that exact PR head. A handoff, fork, draft, pending auto-merge request or outside edit
+requires supervision. It never updates an existing PR just because you installed the worker.
+
+Sheriff verifies the resulting parents and tree before advancing the local branch. CI and Sheriff review
+run again on the new commit under the existing account and review limits. An unchanged patch still has
+a different base, so an earlier verdict cannot authorize it. After two automatic updates or a conflict,
+check **Needs you** in T3. Inspect both branches and any pending writes before retrying or taking over.
+Reinstall without `--auto-update` to turn it off. This option grants no merge authority.
+
+When upgrading an older workflow, drain runs and move its generated `.ts` file out of `~/.t3/workflows`
+(or your configured workflow directory) before reinstalling. Keep the matching Sheriff data directory
+so the worker retains its identity.
+
 #### Optional automatic documentation merges
 
 Sheriff v1.15.0 or later offers two separate choices. First, the maintainer enables strict freshness
@@ -501,7 +526,11 @@ PR author, reviewed head and base are checked again before the merge.
 Only the worker owner's own P2 or P3 issues marked **Release only** qualify, on the ordinary model route.
 The entire diff must add or edit ordinary non-executable Markdown files in `docs/` or the root `README.md`.
 Use letters, numbers, underscores and hyphens for names. Agent instructions, deletions, renames, code,
-live checks and handoffs stay manual. Review the change manually if a branch falls behind or conflicts.
+live checks and handoffs stay manual. Without `--auto-update`, a stale branch needs a supervised update.
+Before requesting a merge, the worker can yield to code PRs on the same base for up to three five-minute
+waits per documentation PR. It considers the first 30 open PRs, looking for a clean PR, a successful
+review or an auto-merge request. This courtesy delay gives code a chance to land first. It never blocks
+another writer and all normal checks still apply after the wait.
 The worker requests `gh pr merge --auto --squash --match-head-commit` only once GitHub reports the reviewed
 PR clean. If GitHub queues it instead, the worker tries to cancel its own pending request and stops for
 inspection. Check GitHub after interrupted writes. Reinstall without `--auto-merge-docs` to revoke future

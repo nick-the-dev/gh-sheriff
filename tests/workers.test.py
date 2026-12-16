@@ -130,8 +130,10 @@ class AutoMerge(unittest.TestCase):
         detail = dict(enforcement="active", current_user_can_bypass="never")
         def verify():
             with patch.object(w.work, "api", side_effect=[rules, detail]), patch.object(w.work, "variable", return_value="42"):
-                return w.merge_protection(cfg, self.info)
+                return w.merge_protection(self.cfg, self.info)
         self.assertEqual(verify(), ["Tests"])
+        with patch.dict(self.cfg, autoMergeDocs=False, autoUpdate=True), patch.dict(self.info, allow_auto_merge=False):
+            self.assertEqual(verify(), ["Tests"])
         for target, key, new in [(self.info, "allow_auto_merge", False), (detail, "current_user_can_bypass", "always"),
                 (group, "strict_required_status_checks_policy", False), (group["required_status_checks"][1], "integration_id", 7),
                 (rules[1]["parameters"], "required_review_thread_resolution", False), (group, "required_status_checks", [])]:
@@ -157,7 +159,7 @@ class AutoMerge(unittest.TestCase):
     def test_rechecks_ownership_review_and_protection_before_native_merge(self):
         with patch.object(w, "merge_protection", return_value=["Tests"]), patch.object(w, "pull", return_value=self.pr), \
                 patch.object(w, "controls", return_value=(self.item, issue, self.pr)) as live, \
-                patch.object(w, "feedback", return_value=self.green), patch.object(w, "ordinary_docs", return_value=True), \
+                patch.object(w, "feedback", return_value=self.green), patch.object(w, "ordinary_docs", return_value=True), patch.object(w, "code_ahead", return_value=None), \
                 patch.object(gate, "gh") as merge, patch.object(w.work, "api", return_value=dict(merged=True, head=dict(sha="head"))):
             for key, value in [("gate", "pending"), ("ci", False), ("reviewed", False), ("requested", True), ("unresolved", True)]:
                 with patch.dict(self.green, {key: value}), self.assertRaises(w.Error):
@@ -200,6 +202,106 @@ class AutoMerge(unittest.TestCase):
                 self.assertEqual(state["reviewed"], valid)
                 self.assertTrue(state["ci"])
             self.assertFalse(w.feedback(dict(self.cfg, ci=["Tests", "Lint"]), self.job, self.pr)["ci"])
+
+
+    def test_docs_yield_to_code_for_three_waits_even_when_merge_is_rechecked(self):
+        code = dict(self.pr, number=7, files=[dict(path="app.ts")], isDraft=False, autoMergeRequest=None,
+                    statusCheckRollup=[])
+        with patch.object(gate, "gh_json", return_value=[code]) as read:
+            self.assertEqual(w.code_ahead(self.cfg, self.job), 7)
+            for change in (dict(files=[dict(path="docs/notes.md")]), dict(isDraft=True), dict(number=5),
+                           dict(reviewDecision="CHANGES_REQUESTED"), dict(mergeStateStatus="BLOCKED"),
+                           dict(mergeStateStatus="DIRTY", autoMergeRequest={"enabledAt": "now"})):
+                with patch.dict(code, change):
+                    self.assertIsNone(w.code_ahead(self.cfg, self.job))
+            for change in (dict(autoMergeRequest={"enabledAt": "now"}),
+                           dict(statusCheckRollup=[dict(name="Review", conclusion="SUCCESS")])):
+                with patch.dict(code, mergeStateStatus="BLOCKED", **change):
+                    self.assertEqual(w.code_ahead(self.cfg, dict(self.job, docsWaits=2)), 7)
+            read.reset_mock()
+            self.assertIsNone(w.code_ahead(self.cfg, dict(self.job, docsWaits=3)))
+            read.assert_not_called()
+        with patch.object(w, "merge_protection", return_value=["Tests"]), patch.object(gate, "gh") as merge, \
+                patch.object(w, "inspect", return_value=dict(action="wait", ahead=7)):
+            self.assertEqual(w.merge_docs(self.cfg, self.job, self.info)["ahead"], 7)
+            merge.assert_not_called()
+
+    def test_update_needs_both_consents_and_a_clean_review_state(self):
+        self.cfg.update(autoUpdate=True, autoMergeDocs=False)
+        self.job.update(autoUpdate=True)
+        self.pr.update(mergeStateStatus="BEHIND", mergeable="MERGEABLE")
+        with patch.object(w, "pull", return_value=self.pr), patch.object(w, "controls", return_value=(self.item, issue, self.pr)), \
+                patch.object(w, "feedback", return_value=self.green), patch.object(w.work, "api", return_value={"object":{"sha":"live"}}) as api:
+            for obj, change in [(self.cfg, dict(autoUpdate=False)), (self.job, dict(autoUpdate=False)),
+                    (self.job, dict(updates=2)), (self.pr, dict(mergeStateStatus="DIRTY")),
+                    (self.pr, dict(mergeable="CONFLICTING")), (self.pr, dict(reviewDecision="CHANGES_REQUESTED")),
+                    (self.green, dict(requested=True)), (self.green, dict(unresolved=True))]:
+                with patch.dict(obj, change):
+                    self.assertEqual(w.inspect(self.cfg, self.job)["action"], "help")
+            with patch.dict(self.pr, mergeable="UNKNOWN"):
+                self.assertEqual(w.inspect(self.cfg, self.job)["action"], "wait")
+            api.assert_not_called()
+            for count in (0, 1):
+                self.assertEqual(w.inspect(self.cfg, dict(self.job, updates=count)), dict(action="update", target="live"))
+            api.assert_called_with(["repos/o/r/git/ref/heads/trunk"])
+
+    def test_update_revalidates_eligibility_and_makes_one_conditional_write(self):
+        self.cfg.update(autoUpdate=True)
+        self.job.update(autoUpdate=True)
+        with patch.object(w, "merge_protection", return_value=["Tests"]), patch.object(w, "check_path", return_value="/tree"), \
+                patch.object(w, "inspect", return_value=dict(action="update", target="target")) as inspect, \
+                patch.object(w, "git", return_value="") as git, patch.object(w.work, "api") as api, \
+                patch.object(w.time, "sleep"), patch.object(w, "remote_head", return_value="head"):
+            for state in [dict(action="help"), dict(action="update", target="different")]:
+                inspect.return_value = state
+                self.assertEqual(w.refresh(self.cfg, self.job, self.info, "target")["action"], "help")
+            inspect.return_value = dict(action="update", target="target")
+            git.return_value = " M file"
+            with self.assertRaises(w.Error):
+                w.refresh(self.cfg, self.job, self.info, "target")
+            git.return_value = ""
+            api.assert_not_called()
+            with self.assertRaisesRegex(w.Error, "pending"):
+                w.refresh(self.cfg, self.job, self.info, "target")
+            api.assert_called_once_with(["repos/o/r/pulls/5/update-branch", "-X", "PUT", "-f", "expected_head_sha=head"])
+
+    def test_fast_forward_only_to_expected_merge(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / ".worktrees" / "ABC"
+            path.mkdir(parents=True)
+            def git(*args):
+                return w.git(path, "-c", "user.name=Test", "-c", "user.email=t@example.org", *args)
+            git("init", "-b", "trunk")
+            git("commit", "--allow-empty", "-m", "initial")
+            git("switch", "-c", "ai/ABC")
+            (path / "app").write_text("code")
+            git("add", "app")
+            git("commit", "-m", "change")
+            old = git("rev-parse", "HEAD")
+            git("switch", "trunk")
+            (path / "guide").write_text("guide")
+            git("add", "guide")
+            git("commit", "-m", "advance")
+            target = git("rev-parse", "HEAD")
+            git("switch", "ai/ABC")
+            def merge(tree):
+                return git("commit-tree", tree, "-p", old, "-p", target, "-m", "merge")
+            correct = merge(git("merge-tree", "--write-tree", old, target))
+            wrong = merge(old + "^{tree}")
+            self.cfg.update(root=root, autoUpdate=True)
+            self.job.update(path=str(path), autoUpdate=True, base=old, updates=1)
+            with patch.object(w, "merge_protection", return_value=["Tests"]), patch.object(w, "pull"), \
+                    patch.object(w, "inspect", return_value=dict(action="update", target=target)), \
+                    patch.object(w, "remote", return_value=str(path)), patch.object(w.work, "api"), \
+                    patch.object(w.time, "sleep"), patch.object(w, "remote_head", side_effect=[target, wrong, correct]):
+                for error in ("parents", "contents"):
+                    with self.assertRaisesRegex(w.Error, error):
+                        w.refresh(self.cfg, self.job, self.info, target)
+                    self.assertEqual(git("rev-parse", "HEAD"), old)
+                outcome = w.refresh(self.cfg, self.job, self.info, target)
+                self.assertEqual(outcome, dict(action="published", job=dict(self.job, base=correct, updates=2)))
+                self.assertEqual(git("rev-parse", "HEAD"), correct)
+                self.assertEqual((path / "guide").read_text(), "guide")
 
 
 class Workspace(unittest.TestCase):
@@ -336,7 +438,7 @@ class Workspace(unittest.TestCase):
 
     def test_install_help_is_exposed(self):
         result = subprocess.check_output([str(ROOT / "gh-sheriff"), "workers", "install", "--help"], text=True)
-        for option in ("--dry-run", "--observe", "--accept-own", "--check", "--only", "--slots"):
+        for option in ("--dry-run", "--observe", "--accept-own", "--check", "--only", "--slots", "--auto-update"):
             self.assertIn(option, result)
 
 

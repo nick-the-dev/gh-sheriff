@@ -7,6 +7,20 @@ release is made.
 
 ## [Unreleased]
 
+## [1.17.0] - 2026-12-16
+
+### Added
+
+- Personal T3 workers can opt into `--auto-update` for up to two conditional branch updates on
+  their own new PRs. Each update still requires fresh checks and review.
+- Automatic documentation merges give active code PRs up to three five-minute waits to land first.
+
+### Upgrading
+
+- Upgrade the CLI and drain earlier T3 runs. Archive the old generated workflow outside the workflow
+  directory, then repeat your worker install with every option you want. Branch updates require Git
+  2.38 or newer, `--login` and strict checks. No change to repository workflows or permissions is needed.
+
 ## [1.16.1] - 2026-12-16
 
 ### Fixed
@@ -432,7 +446,8 @@ First versioned release. Sheriff is in beta: behaviour, settings and messages ca
   a person set is never changed.
 - Plans and reviews are written in plain language.
 
-[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.16.1...HEAD
+[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.17.0...HEAD
+[1.17.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.16.1...v1.17.0
 [1.16.1]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.16.0...v1.16.1
 [1.16.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.15.4...v1.16.0
 [1.15.4]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.15.3...v1.15.4
