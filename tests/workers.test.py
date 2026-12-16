@@ -225,9 +225,16 @@ class Workspace(unittest.TestCase):
         self.assertIn(evidence, body)
         self.assertTrue(body.endswith("Closes #4"))
         for bad in ("", "Closes #42", "fixes owner/repo#123", "/sheriff review", "cc @other",
-                    "Resolves https://example.org/o/r/issues/9", "<!-- sheriff-ack -->"):
+                    "Resolves https://example.org/o/r/issues/9", "<!-- sheriff-ack -->",
+                    "http://localhost.example.org", "http://localhost:80@other", "http://localhost:80/path",
+                    "http://localhost:80?token=omit", "http://127.0.0.1:8000 #4"):
             with self.assertRaises(w.Error):
                 w.pr_body(job, {"report": bad})
+
+    def test_local_test_origins_are_plain_text(self):
+        body = w.pr_body(job, {"report": 'Error "http://localhost:4173 is already used". Tried `BASE_URL=http://127.0.0.1:4174`.'})
+        self.assertIn('Error "http[:]//localhost:4173 is already used". Tried `BASE_URL=http[:]//127.0.0.1:4174`.', body)
+        self.assertNotIn("://", body)
 
     def test_publication_waits_for_the_exact_head_and_closing_link(self):
         ref = dict(repository=dict(owner=dict(login="o"), name="r"), number=4)
@@ -267,7 +274,9 @@ class Workspace(unittest.TestCase):
                 pr.append(dict(number=5, url="url", headRefOid=head, state="OPEN"))
                 raise gate.GateError("connection dropped after create")
             def attempt():
-                return w.publish(settings, active, {"answers": [], "report": "Tested the example."}, {}, tree)
+                # The agent may answer an informal draft note before there are any PR comments.
+                answers = [{"revision": "draft-review", "answer": "Do not post this."}]
+                return w.publish(settings, active, {"answers": answers, "report": "Tested the example."}, {}, tree)
             with patch.object(w, "remote", return_value=remote), patch.object(w, "fresh", return_value=(dict(item, title="ABC: Test"), issue)), \
                     patch.object(w.work, "schema", return_value={"missing": []}), patch.object(w.work, "claim") as claim, \
                     patch.object(w.work, "pull_requests", return_value=({}, None)), patch.object(w, "pull", side_effect=lambda *a, **k: next(iter(pr), None)), \

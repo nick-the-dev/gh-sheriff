@@ -459,6 +459,9 @@ def ask(cfg, job, question):
 
 def pr_body(job, result):
     report = result.get("report", "").strip()
+    # Keep the protocol in local test evidence without linking to a reader's machine.
+    report = re.sub(r"""(^|[\s"'=`])(https?)://(localhost|127\.0\.0\.1):([0-9]{1,5})(?=$|[\s"'`])""",
+                    r"\1\2[:]//\3:\4", report, flags=re.I)
     require(report and len(report) <= 3000 and not re.search(
         r"<!--|@|#\d|https?://|/sheriff\b(?!\.md\b)", report, re.I), "provide a short verification report without links or mentions")
     return (report + "\n\nThe configured local project checks passed on the submitted tree."
@@ -501,7 +504,8 @@ def publish(cfg, job, result, evidence, tested):
     pr = pull(cfg, job, expected=head)
     updated = dict(job, base=head, pr=pr["number"], prUrl=pr["url"])
     for reply in result["answers"]:
-        require(reply["revision"] in [c["revision"] for c in evidence.get("comments", [])], "unexpected reply target")
+        if not any(c["revision"] == reply["revision"] for c in evidence.get("comments", [])):
+            continue
         controls(cfg, updated)
         pending = feedback(cfg, updated, pr)["comments"]
         if any(c["revision"] == reply["revision"] for c in pending):
