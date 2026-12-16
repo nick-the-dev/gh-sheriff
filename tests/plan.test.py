@@ -683,17 +683,17 @@ class PostTests(StepTests):
 
     def test_a_failed_replan_asks_for_a_replan_and_a_failed_first_plan_still_offers_a_plan(self):
         failure = {"issue": 12, "version": 2, "ok": False, "failure": "x"}
-        calls, _ = self.post(task([planned(1), reservation(2)]), failure)
+        calls, _ = self.post(task([planned(1), reservation(2)]), failure, code=1)
         self.assertIn(": x. Comment `/sheriff replan <reason>` to try again.", calls[0][-1])
         self.assertNotIn("/sheriff plan`", calls[0][-1])
-        calls, _ = self.post(task([reservation(1)]), dict(failure, version=1), version=1)
+        calls, _ = self.post(task([reservation(1)]), dict(failure, version=1), version=1, code=1)
         self.assertIn(": x. Comment `/sheriff plan` (or `/sheriff replan <reason>`) to try again.", calls[0][-1])
 
     def test_personal_failure_links_the_run_and_requires_receipt_reconciliation(self):
         failure = {"issue": 12, "version": 1, "ok": False, "failure": "claude exit 1, HTTP 401 authentication_error"}
         with mock.patch.dict(os.environ, {"SHERIFF_PERSONAL": "on", "GITHUB_SERVER_URL": "https://github.com",
                                           "GITHUB_REPOSITORY": "o/r", "GITHUB_RUN_ID": "789"}):
-            calls, _ = self.post(task([reservation(1)]), failure, version=1)
+            calls, _ = self.post(task([reservation(1)]), failure, version=1, code=1)
         body = calls[0][-1]
         self.assertIn("HTTP 401 authentication_error", body)
         self.assertIn("https://github.com/o/r/actions/runs/789", body)
@@ -701,8 +701,28 @@ class PostTests(StepTests):
         self.assertIn("provider usage", body)
         self.assertNotIn("Comment `/sheriff", body)
 
+    def test_duplicate_call_pauses_without_dispatching_again_or_using_the_failure_budget(self):
+        failure = {"issue": 12, "version": 1, "ok": False, "paused": True, "failure": "already started plan-12-1"}
+        with mock.patch.dict(os.environ, {"SHERIFF_PERSONAL": "on"}):
+            calls, _ = self.post(task([reservation(1)]), failure, version=1, code=1)
+        body = calls[0][-1]
+        self.assertIn("Planning paused before calling the model", body)
+        self.assertIn("plan-12-1", body)
+        self.assertRegex(body, plan.FAILED_MARKER)  # Existing workers must stop on a paused replan.
+        history = [note(APP, plan.failure_note(1, "timeout"), bot=True),
+                   note("boss", "/sheriff plan", "2026-11-22T10:01:00Z"),
+                   note(APP, body, "2026-11-22T10:02:00Z", bot=True)]
+        self.assertEqual(decide(task(history))["action"], "skip")
+        history.append(note("boss", "/sheriff plan", "2026-11-22T10:03:00Z"))
+        self.assertEqual(decide(task(history))["action"], "plan")
+
+    def test_advisor_credit_notice_survives_plan_publication(self):
+        body = plan.plan_comment(dict(CommentTests.RECORD, usage={"advisor_credits_unavailable": 1}))
+        self.assertIn("without Fable", body)
+        self.assertEqual(plan.usage_of(body)["usage"]["advisor_credits_unavailable"], 1)
+
     def test_a_failure_turns_the_reservation_into_a_note_and_supersedes_nothing(self):
-        calls, outs = self.post(task([planned(1), reservation(2)]), {"issue": 12, "version": 2, "ok": False, "failure": "x"})
+        calls, outs = self.post(task([planned(1), reservation(2)]), {"issue": 12, "version": 2, "ok": False, "failure": "x"}, code=1)
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0][-1].splitlines()[0], "<!-- sheriff-plan-failed v=2 -->")
         self.assertEqual((outs[-1]["posted"], outs[-1]["prs"]), ("false", ""))
@@ -710,7 +730,7 @@ class PostTests(StepTests):
     def test_a_missing_or_unreadable_record_releases_the_reservation(self):
         for record, missing in ((None, True), ("{not json", False)):
             with self.subTest(missing=missing):
-                calls, outs = self.post(task([planned(1), reservation(2)]), record, missing=missing)
+                calls, outs = self.post(task([planned(1), reservation(2)]), record, missing=missing, code=1)
                 self.assertEqual(calls[0][-1].splitlines()[0], "<!-- sheriff-plan-failed v=2 -->")
                 self.assertIn("the planning run ended without a result", calls[0][-1])
                 self.assertEqual(outs[-1]["posted"], "false")

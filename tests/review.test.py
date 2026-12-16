@@ -588,6 +588,12 @@ class PostTests(unittest.TestCase):
                 _, calls = self.post(current)
                 self.assertEqual(len(calls), 2)
 
+    def test_final_review_explains_a_skipped_advisor(self):
+        usage = [{"stage": "final", "usage": {"advisor_credits_unavailable": 1}}]
+        text = review.comment(self.record(usage=usage))
+        self.assertIn("without Fable", text)
+        self.assertIn("stage=final", text)
+
     def test_an_escaped_review_stays_under_githubs_body_limit(self):
         text = review.comment(self.record(body="<!--" * 15000))
         self.assertLess(len(text), 65536)

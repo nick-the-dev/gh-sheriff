@@ -140,9 +140,11 @@ provider or npm error code. A 401 points to authentication, a 403 to permissions
 usage or rate limit. An exit code alone cannot tell you whether a credential expired. Sheriff keeps
 raw provider output out of the failure message because it can contain prompts and credentials.
 
-With [individual billing](COLLABORATION.md#where-the-model-runs), ask the operator to check the
-receipt and reconcile provider usage before requesting another attempt. The model job can finish
-successfully after recording a planning failure. Check the issue for the actual plan.
+Sheriff replaces the progress comment with the plan or a failure note. The issue description
+stays intact. The model job can succeed by saving a failure record. In v1.15.4 and later the
+posting job fails if no plan was produced and no newer plan took its place. A pause before
+the model call consumes no failure round. With [individual billing](COLLABORATION.md#where-the-model-runs),
+ask the operator to check the receipt and reconcile provider usage before another attempt.
 
 ## Requirements
 
@@ -578,7 +580,10 @@ to let Opus consult [Fable 5.2](https://code.claude.com/docs/en/advisor) when ne
 [Individual accounts](COLLABORATION.md#runner-setup) must opt in separately for each stage.
 Consultations use the same Claude account and can consume usage credits depending on its plan.
 Sheriff includes both models in the stage totals. The usage record includes `fable_input` when
-Claude Code reports Fable usage.
+Claude Code reports Fable usage. If Claude Code refuses to start because the advisor needs usage
+credits, Sheriff starts the same Opus model without the advisor and says so in the plan or review.
+This only happens before a model response. No other error triggers this fallback. The next job
+checks advisor availability again. Changing a token alone does not grant access to usage credits.
 
 Not supported yet: Anthropic API keys, OpenAI or Codex.
 

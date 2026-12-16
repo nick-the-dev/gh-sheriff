@@ -158,6 +158,7 @@ class Accounts(unittest.TestCase):
             self.assertEqual(plan.usage_of(plan.plan_comment(result))["usage"]["payer_id"], 11)
             self.assertEqual(plan.main(args), 0)
             self.assertIn("already started", json.loads(path.read_text())["failure"])
+            self.assertTrue(json.loads(path.read_text())["paused"])
             call.assert_called_once()
 
     def test_reserve_and_run_two_reviews_as_accepted_owner(self):
