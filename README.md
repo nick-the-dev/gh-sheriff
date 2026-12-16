@@ -430,7 +430,8 @@ isolates changes but cannot sandbox an agent with access to your host.
   Start with one slot. `--slots` permits up to four total, three ordinary and one smart. Keep the default
   permission mode unless you have explicitly approved a different T3 runtime for this checkout.
 - The workflow uses `.worktrees/<ID>` and `ai/<ID>`. It verifies ownership before paid work and publishing,
-  checks the tested tree, and waits for feedback without a coding slot. It never authorizes someone else's
+  checks the tested tree, includes the agent’s task-specific verification in the new PR description,
+  and waits for feedback without a coding slot. It never authorizes someone else's
   PR, unlocks review rounds, merges or supplies release evidence. Reconcile an uncertain claim before retrying.
 - Click outside the terminal and press **Cmd+K** on macOS or **Ctrl+K** on Windows or Linux.
   Choose **Open workflows** in the command palette. **All runs** shows steps and **Needs you** lists questions.

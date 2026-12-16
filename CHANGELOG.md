@@ -7,6 +7,15 @@ release is made.
 
 ## [Unreleased]
 
+## [1.14.2] - 2026-12-16
+
+### Fixed
+
+- Include task-specific verification and results in new worker PR descriptions. The publisher checks
+  the report before pushing and adds the single closing reference itself. Existing PR descriptions stay intact.
+  To use the updated output format, drain active runs, archive the previous local workflow definition
+  outside the workflows folder and repeat the install with your current options.
+
 ## [1.14.1] - 2026-12-16
 
 ### Fixed
@@ -347,7 +356,8 @@ First versioned release. Sheriff is in beta: behaviour, settings and messages ca
   a person set is never changed.
 - Plans and reviews are written in plain language.
 
-[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.14.1...HEAD
+[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.14.2...HEAD
+[1.14.2]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.14.1...v1.14.2
 [1.14.1]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.14.0...v1.14.1
 [1.14.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.13.0...v1.14.0
 [1.13.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.12.0...v1.13.0

@@ -384,6 +384,14 @@ def ask(cfg, job, question):
     return work.ask(item, plan.escape(question) + "\n\n" + question_tag(job), [cfg["login"]], False)
 
 
+def pr_body(job, result):
+    report = result.get("report", "").strip()
+    require(report and len(report) <= 3000 and not re.search(
+        r"<!--|@|#\d|https?://|/sheriff\b", report, re.I), "provide a short verification report without links or mentions")
+    return (report + "\n\nThe configured local project checks passed on the submitted tree."
+            + "\n\nCloses #" + str(job["number"]))
+
+
 def publish(cfg, job, result, evidence, tested):
     path = check_path(cfg, job)
     require(git(path, "write-tree") == tested and not git(path, "diff", "--name-only"), "untested changes")
@@ -396,6 +404,7 @@ def publish(cfg, job, result, evidence, tested):
     require(not item["asked"], "still waiting for a decision")
     pr = pull(cfg, job)
     require(not pr or (pr["state"] == "OPEN" and pr["headRefOid"] in (job["base"], head)), "PR changed")
+    body = None if pr else pr_body(job, result)
     changed = tested != git(path, "rev-parse", job["base"] + "^{tree}")
     require(changed or pr, "no initial change to publish")
     title = "chore: " + item["title"][:150] + " (" + job["task"] + ")"
@@ -415,7 +424,6 @@ def publish(cfg, job, result, evidence, tested):
     if not pr:
         fresh(cfg, job)
         require(not work.pull_requests(merged=False)[0].get(job["task"]) and remote_head(cfg, job) == head, "recheck branch and linked PRs")
-        body = "Implemented the linked Sheriff plan. Local project checks passed.\n\nCloses #" + str(job["number"])
         gate.gh(["pr", "create", "--base", cfg["base"], "--head", branch(job), "--title", title, "--body", body])
     pr = pull(cfg, job, expected=head)
     updated = dict(job, base=head, pr=pr["number"], prUrl=pr["url"])
