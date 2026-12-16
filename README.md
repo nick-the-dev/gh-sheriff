@@ -132,6 +132,18 @@ author) comments `/sheriff review`, which allows one more smart review. It runs 
 `gh workflow run sheriff.yml -f pr=<n> -f review=true`. A review counts once it starts, so cancelling or re-running it
 gives no free retry.
 
+### When a model call fails
+
+Open the workflow run linked from the plan or the review in progress. For a failed review, look in
+the review job for the first or final pass. Sheriff reports the CLI exit status and any recognized
+provider or npm error code. A 401 points to authentication, a 403 to permissions and a 429 to a
+usage or rate limit. An exit code alone cannot tell you whether a credential expired. Sheriff keeps
+raw provider output out of the failure message because it can contain prompts and credentials.
+
+With [individual billing](COLLABORATION.md#where-the-model-runs), ask the operator to check the
+receipt and reconcile provider usage before requesting another attempt. The model job can finish
+successfully after recording a planning failure. Check the issue for the actual plan.
+
 ## Requirements
 
 - Admin rights on the repository.

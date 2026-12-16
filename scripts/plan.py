@@ -254,10 +254,19 @@ def supersede(body, newer):
     return head.rstrip().removesuffix("-->").rstrip() + " superseded-by=" + str(newer) + " -->\n**Superseded by v" + str(newer) + ".**" + closed + "\n" + rest
 
 
-def failure_note(version, why, planned=False):
+def run_link():
+    server, repo, run_id = (os.environ.get(name, "").strip() for name in ("GITHUB_SERVER_URL", "GITHUB_REPOSITORY", "GITHUB_RUN_ID"))
+    return " ([workflow run](" + server + "/" + repo + "/actions/runs/" + run_id + "))" if server and repo and run_id else ""
+
+
+def failure_note(version, why, planned=False, issue=None):
+    body = ("<!-- sheriff-plan-failed v=" + str(version) + " -->\nSheriff could not write plan v" + str(version) + ": "
+            + escape(str(why))[:FAILURE_LIMIT])
+    if issue is not None and accounts.enabled():
+        return (body + run_link() + f". Before retrying, have the runner operator check receipt `plan-{issue}-{version}` "
+                "and reconcile any provider usage. An existing receipt blocks a repeat call.")
     retry = "`/sheriff replan <reason>`" if planned else "`/sheriff plan` (or `/sheriff replan <reason>`)"
-    return ("<!-- sheriff-plan-failed v=" + str(version) + " -->\nSheriff could not write plan v" + str(version) + ": "
-            + escape(str(why))[:FAILURE_LIMIT] + ". Comment " + retry + " to try again.")
+    return body + ". Comment " + retry + " to try again." + run_link()
 
 
 def usage_of(body):
@@ -487,8 +496,7 @@ def reserve(args):
                     "for this replan comments `/sheriff plan` to allow one more.")
         post_comment(args.issue, text + "\n\n" + BUDGET_MARKER)
         return output(skip="plan budget used", **empty)
-    server, repo, run_id = (os.environ.get(name, "").strip() for name in ("GITHUB_SERVER_URL", "GITHUB_REPOSITORY", "GITHUB_RUN_ID"))
-    link = " ([workflow run](" + server + "/" + repo + "/actions/runs/" + run_id + "))" if server and repo and run_id else ""
+    link = run_link()
     version = decided["version"]
     lead = "Sheriff named this task `" + named + "`. " if named else ""
     if binding:
@@ -743,7 +751,7 @@ def post(args):
         why = "overtaken by plan v" + str(newer)
     old = current_plan(issue["comments"], slug)
     if why:
-        patch_comment(args.comment_id, failure_note(args.version, why, bool(old)))
+        patch_comment(args.comment_id, failure_note(args.version, why, bool(old), args.issue))
         output(posted="false", prs="")
         if refused:
             raise PlanError("the record is refused: " + refused)

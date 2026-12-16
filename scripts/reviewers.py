@@ -71,12 +71,51 @@ def claude_command(model, prompt, turns=MAX_TURNS, web=(), advisor=False):
     return command
 
 
+# Provider text, stderr, headers and response bodies can contain secrets or prompt content.
+# Only publish known machine codes and HTTP error statuses.
+ERROR_CODES = (
+    "invalid_request_error", "authentication_error", "billing_error", "permission_error",
+    "not_found_error", "request_too_large", "rate_limit_error", "api_error", "overloaded_error",
+    "timeout_error", "error_max_turns", "error_max_budget_usd", "error_during_execution",
+    "error_max_structured_output_retries", "ProviderAuthError", "APIError", "ModelNotFoundError",
+    "MessageOutputLengthError", "MessageAbortedError", "ContextOverflowError",
+)
+
+
+def provider_reason(event):
+    error = event.get("error")
+    error = error if isinstance(error, dict) else {}
+    data = error.get("data")
+    data = data if isinstance(data, dict) else {}
+    status = event.get("api_error_status") or data.get("statusCode")
+    code = next((v for v in (event.get("api_error_type"), error.get("type"), error.get("name"),
+                             event.get("subtype")) if v in ERROR_CODES), "")
+    http = f"HTTP {status}" if type(status) is int and 400 <= status <= 599 else ""
+    return " ".join(filter(None, (http, code))) or "no recognized error code"
+
+
+def process_failure(provider, result):
+    # Claude emits one JSON result. OpenCode may emit several events before failing.
+    for raw in ([result.stdout] if provider == "claude" else result.stdout.splitlines()):
+        try:
+            event = json.loads(raw)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and (provider == "claude" or event.get("type") == "error"):
+            return provider_reason(event)
+    match = re.search(r"^npm (?:error|ERR!) code (ENETUNREACH|ENOTFOUND|EAI_AGAIN|ECONNRESET|ETIMEDOUT|E404|ETARGET|EACCES|ENOSPC)$",
+                      result.stderr or "", re.MULTILINE)
+    return "npm " + match[1] if match else "no recognized error code"
+
+
 def claude_result(raw):
     try:
         data = json.loads(raw)
     except ValueError as exc:
         raise ReviewerError("Claude Code produced no readable output") from exc
-    if not isinstance(data, dict) or data.get("is_error") or not str(data.get("result") or "").strip():
+    if isinstance(data, dict) and (data.get("is_error") or str(data.get("subtype")).startswith("error_")):
+        raise ReviewerError("Claude Code failed with " + provider_reason(data))
+    if not isinstance(data, dict) or not str(data.get("result") or "").strip():
         raise ReviewerError("Claude Code ended without a result")
     usage = empty_usage()
     for model, numbers in (data.get("modelUsage") or {}).items():
@@ -112,10 +151,12 @@ def opencode_result(raw):
             event = json.loads(line)
         except ValueError:
             continue
+        if not isinstance(event, dict):
+            continue
         part = event.get("part") or {}
         kind = event.get("type")
         if kind == "error":
-            raise ReviewerError("OpenCode reported a provider error")
+            raise ReviewerError("OpenCode failed with " + provider_reason(event))
         if kind == "step_start":
             current = []
         elif kind == "text" and not part.get("synthetic") and isinstance(part.get("text"), str):
@@ -159,8 +200,11 @@ def run(spec, prompt, workdir, environ=None, turns=MAX_TURNS, web=()):
                          "XDG_CACHE_HOME": str(home / "cache"), "OPENCODE_DISABLE_AUTOUPDATE": "1"})
             command = opencode_command(model, prompt)
             parse = opencode_result
-        result = subprocess.run(command, cwd=workdir, env=keep, capture_output=True, text=True, check=False)
+        try:
+            result = subprocess.run(command, cwd=workdir, env=keep, capture_output=True, text=True, errors="replace", check=False)
+        except OSError as exc:
+            raise ReviewerError(f"could not start npm for {provider} (errno {exc.errno})") from None
     if result.returncode:
-        raise ReviewerError(f"{provider} process exited with status {result.returncode}")
+        raise ReviewerError(f"{provider} exit {result.returncode}, " + process_failure(provider, result))
     text, usage = parse(result.stdout)
     return {"provider": provider, "model": model, "text": text, "usage": usage}

@@ -7,6 +7,15 @@ release is made.
 
 ## [Unreleased]
 
+## [1.15.2] - 2026-12-16
+
+### Fixed
+
+- Report recognized HTTP, provider and npm error codes when planning or review fails. Identify the
+  failed review pass and retain the workflow link on failed plans. Keep raw diagnostics private.
+- Tell individual account users to check the usage receipt before retrying a failed plan. This
+  leaves the existing duplicate charge protection, permissions and review policy intact.
+
 ## [1.15.1] - 2026-12-16
 
 ### Fixed
@@ -380,7 +389,8 @@ First versioned release. Sheriff is in beta: behaviour, settings and messages ca
   a person set is never changed.
 - Plans and reviews are written in plain language.
 
-[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.15.1...HEAD
+[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.15.2...HEAD
+[1.15.2]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.15.1...v1.15.2
 [1.15.1]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.15.0...v1.15.1
 [1.15.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.14.2...v1.15.0
 [1.14.2]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.14.1...v1.14.2

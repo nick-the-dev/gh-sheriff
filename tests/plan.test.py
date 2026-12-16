@@ -407,7 +407,7 @@ class CommentTextTests(unittest.TestCase):
         self.assertEqual(body.splitlines()[0], "<!-- sheriff-plan-failed v=2 -->")
         self.assertIn("Sheriff could not write plan v2: bad &lt;!-- sheriff-plan v=9 -->", body)
         self.assertIn("Comment `/sheriff plan` (or `/sheriff replan <reason>`) to try again.", body)
-        self.assertTrue(plan.failure_note(2, "x", True).endswith(". Comment `/sheriff replan <reason>` to try again."))
+        self.assertIn(". Comment `/sheriff replan <reason>` to try again.", plan.failure_note(2, "x", True))
         self.assertEqual(body.count("<!--"), 1)
         self.assertEqual(plan.plans([note(APP + "[bot]", body, bot=True)], APP), [])
 
@@ -684,10 +684,22 @@ class PostTests(StepTests):
     def test_a_failed_replan_asks_for_a_replan_and_a_failed_first_plan_still_offers_a_plan(self):
         failure = {"issue": 12, "version": 2, "ok": False, "failure": "x"}
         calls, _ = self.post(task([planned(1), reservation(2)]), failure)
-        self.assertTrue(calls[0][-1].endswith(": x. Comment `/sheriff replan <reason>` to try again."))
+        self.assertIn(": x. Comment `/sheriff replan <reason>` to try again.", calls[0][-1])
         self.assertNotIn("/sheriff plan`", calls[0][-1])
         calls, _ = self.post(task([reservation(1)]), dict(failure, version=1), version=1)
-        self.assertTrue(calls[0][-1].endswith(": x. Comment `/sheriff plan` (or `/sheriff replan <reason>`) to try again."))
+        self.assertIn(": x. Comment `/sheriff plan` (or `/sheriff replan <reason>`) to try again.", calls[0][-1])
+
+    def test_personal_failure_links_the_run_and_requires_receipt_reconciliation(self):
+        failure = {"issue": 12, "version": 1, "ok": False, "failure": "claude exit 1, HTTP 401 authentication_error"}
+        with mock.patch.dict(os.environ, {"SHERIFF_PERSONAL": "on", "GITHUB_SERVER_URL": "https://github.com",
+                                          "GITHUB_REPOSITORY": "o/r", "GITHUB_RUN_ID": "789"}):
+            calls, _ = self.post(task([reservation(1)]), failure, version=1)
+        body = calls[0][-1]
+        self.assertIn("HTTP 401 authentication_error", body)
+        self.assertIn("https://github.com/o/r/actions/runs/789", body)
+        self.assertIn("plan-12-1", body)
+        self.assertIn("provider usage", body)
+        self.assertNotIn("Comment `/sheriff", body)
 
     def test_a_failure_turns_the_reservation_into_a_note_and_supersedes_nothing(self):
         calls, outs = self.post(task([planned(1), reservation(2)]), {"issue": 12, "version": 2, "ok": False, "failure": "x"})
