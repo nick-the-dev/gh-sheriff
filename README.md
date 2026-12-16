@@ -214,10 +214,15 @@ gh sheriff update
 `update` opens the trigger-files pull request only when the templates changed, rewrites the `Sheriff` ruleset only when
 it differs, and, while work state is on, adds missing issue fields, board columns, views and open task issues, and sets a
 variable a release needs (such as `SHERIFF_WORK_STATE_SINCE`) when it is missing. It never touches secrets or keys,
-reviewer models, the plan, merge or updates modes, the board's own Status options or views, and it never turns a feature
-on or off. A second `update` changes nothing. On a repository without Sheriff it stops and points to `install`.
+reviewer models, the plan, merge or updates modes, custom Status options or existing views. It adds missing Stage options to a default Status field.
+Feature switches change only when requested. A second `update` changes nothing. On a repository without Sheriff it stops and points to `install`.
 
-Work state is an explicit choice on an existing repository: `gh sheriff update --work-state on [--project-name "<board>"]`
+On an existing individual-account installation, use `gh sheriff update --issue 42` as the person who
+accepted the upgrade task. Replace 42 with its open issue number. The same flag works on `install`.
+When files change, Sheriff links the generated pull request to that task and includes its ID in the title.
+It never accepts the cost for you. No issue is needed to bootstrap a new install.
+
+Work state is an explicit choice on an existing repository. `gh sheriff update --work-state on [--project-name "<board>"]`
 turns it on with `SHERIFF_WORK_STATE_SINCE` set to now, so issues closed before it are never reopened, and reuses the
 board you name; `--work-state off` turns it off and keeps the fields, the board and every Stage. With `--dry-run`, turning
 it on also previews the first sync: how many tasks it would move, reopen and close.
@@ -400,7 +405,7 @@ and review in GitHub Actions. You can also give the prompt below to a coding age
    ```
 
 4. In [Settings → Scheduled tasks](https://t3.codes/docs/project-settings#scheduled-tasks-and-webhooks), choose
-   this project and a coding model. Run every 10 minutes with **One thread (fresh session each run)** and use
+   this project and a coding model. For individual accounts, apply the ownership filters below before enabling the worker. Run every 10 minutes with **One thread (fresh session each run)** and use
    this prompt:
 
 ```text
@@ -416,7 +421,8 @@ plan decision. Stop if there is no eligible work.
 
 Run gh sheriff task claim <ID> before starting and again before pushing. Stop if it fails.
 For new work, create a separate worktree on ai/<ID> from the default branch. Follow the plan,
-write and run tests, push the branch and open a PR whose title ends in (<ID>).
+write and run tests, push the branch and open a PR whose title ends in (<ID>). Include exactly
+one closing reference to the task in its body, such as Closes #42.
 Mark it ready for review. Fix failing checks and Sheriff findings. Answer human PR comments
 and end the reply with <!-- sheriff-ack --> on its own line. If you need a person's decision,
 run gh sheriff task ask <ID> --question "..." and stop. Once answered, act on the reply and
@@ -434,7 +440,7 @@ still needs to [verify the result in production](#tracking-work-with-issues-and-
 With shared billing, Sheriff's plans and reviews use the [repository's credentials](#reviewers).
 The example above lets workers pick up any matching issue. For [multiple collaborators](COLLABORATION.md),
 use `task status --mine --json` and `task claim <ID> --mine` with a personal GitHub login to pick up your
-own or explicitly accepted tasks. Enabling [personal accounts](COLLABORATION.md#runner-setup) separately
+own or explicitly accepted tasks. Shared Apps must use `--owner-id` with that worker’s authenticated owner on both commands and wait for acceptance. Enabling [personal accounts](COLLABORATION.md#runner-setup) separately
 lets the author fund planning and the accepted owner fund subsequent replans and reviews.
 
 **Scaling up.** Replace `t3-1` in the prompt with a unique name for each worker. To reserve harder tasks for a
@@ -470,9 +476,9 @@ cost, and exits with an error when the share of tokens without cache reads is ab
 
 | Command | Description |
 |---|---|
-| `gh sheriff install` | Set up a repository. Flags: `--repo`, `--personal` or `--shared`, `--first-pass`, `--review-model`, `--plan on\|off`, `--merges serial\|bundle`, `--no-work-state`, `--project-name`, `--no-files`, `--no-browser`, `--dry-run`, `--new-key` (store a fresh App key), `--rotate-secrets` (replace reviewer keys), `--updates auto\|pinned`, `--yes` |
+| `gh sheriff install` | Set up a repository. Flags: `--repo`, `--issue NUMBER`, `--personal` or `--shared`, `--first-pass`, `--review-model`, `--plan on\|off`, `--merges serial\|bundle`, `--no-work-state`, `--project-name`, `--no-files`, `--no-browser`, `--dry-run`, `--new-key` (store a fresh App key), `--rotate-secrets` (replace reviewer keys), `--updates auto\|pinned`, `--yes` |
 | `gh sheriff avatar` | Set the installed App's icon across its repositories. Use `--repo owner/name` to select the App or `--no-browser` to print the setup links. |
-| `gh sheriff update` | Bring an existing install to this release, keeping every setting you chose. Flags: `--repo`, `--dry-run`, `--work-state on\|off`, `--project-name` |
+| `gh sheriff update` | Bring an existing install to this release, keeping every setting you chose. Flags: `--repo`, `--issue NUMBER`, `--dry-run`, `--work-state on\|off`, `--project-name` |
 | `gh sheriff doctor` | Check the setup and print what to fix. Flags: `--repo`, `--no-work-state`, `--project-name` |
 | `gh sheriff models` | Choose the cheap and the smart reviewer. Flags: `--repo`, `--first-pass`, `--review-model`, `--rotate-secrets` |
 | `gh sheriff account add` | [Register a collaborator](COLLABORATION.md#runner-setup) in the trusted runner's repository map using numeric IDs and vault item references |
@@ -599,6 +605,8 @@ branch gets an App token limited to issue read and organization Projects write. 
 and any issues whose Stage changed. Relay events, deploy refreshes (`after_run`) and targeted pull request or
 review dispatches skip the board job when no Stage changed. Only the half-hourly schedule and a Sheriff dispatch
 with all inputs at their defaults reconcile the whole board, including closed issues.
+The state and board jobs each run serially and queue up to 100 pending jobs. If a burst exceeds that limit,
+the next full sync repairs missed updates. To repair sooner, run Sheriff on the default branch with empty inputs.
 Enrollment covers issues created since `SHERIFF_WORK_STATE_SINCE`.
 Archived items and issues from other repositories are left alone. Missing Status options are reported in
 `no_status_option` and fail the board job so you can restore those options and rerun it.
@@ -688,7 +696,9 @@ git switch -c ai/LOGIN-FIX                    # then push and open the pull requ
 
 ```sh
 for t in tests/*.test.py; do python3 "$t"; done
-actionlint .github/workflows/*.yml templates/*.yml
+actionlint .github/workflows/*.yml templates/sheriff-relay.yml
+# Only actionlint versions that predate queue support need this exception.
+actionlint -ignore '^unexpected key "queue" for "concurrency" section\.' templates/sheriff.yml
 zizmor --offline .github/workflows/ templates/ actions/
 ```
 

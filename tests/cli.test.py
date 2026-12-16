@@ -10,7 +10,9 @@ import unittest
 from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-os.environ["SHERIFF_CONFIG"] = os.path.join(tempfile.mkdtemp(), "apps.json")
+CONFIG_DIR = tempfile.TemporaryDirectory()
+unittest.addModuleCleanup(CONFIG_DIR.cleanup)
+os.environ["SHERIFF_CONFIG"] = os.path.join(CONFIG_DIR.name, "apps.json")
 LOADER = importlib.machinery.SourceFileLoader("sheriff_cli", str(ROOT / "gh-sheriff"))
 SPEC = importlib.util.spec_from_loader("sheriff_cli", LOADER)
 cli = importlib.util.module_from_spec(SPEC)
@@ -392,13 +394,34 @@ class CiWorkflowTests(unittest.TestCase):
 
     def test_the_install_commit_carries_the_rendered_trigger_file(self):
         listing, remote = fake_repo_workflows({"ci.yml": WORKFLOW_FILES["ci.yml"]})
-        with listing, remote, mock.patch.object(cli, "required_contexts", return_value={"build"}), mock.patch.object(cli, "template_text", side_effect=lambda name: (ROOT / "templates" / name).read_text()):
+        with listing, remote, mock.patch.object(cli, "required_contexts", return_value={"build"}), mock.patch.object(cli, "template_text", side_effect=lambda name, pin: (ROOT / "templates" / name).read_text()):
             files = cli.wanted_trigger_files({"repo": "o/r", "branch": "main"})
         self.assertEqual(self.workflows_list(files["sheriff.yml"]), ["Sheriff Relay", "CI"])
         self.assertEqual(files["sheriff-relay.yml"], (ROOT / "templates/sheriff-relay.yml").read_text())
 
 
 class InstallCommitTests(unittest.TestCase):
+    def test_existing_personal_update_links_only_the_callers_accepted_issue(self):
+        info = {"repo": "o/r", "personal_update": True}
+        with self.assertRaisesRegex(cli.SheriffError, "--issue"):
+            cli.install_task(info)
+        info["issue"] = 45
+        task = {"open": True, "decision": False, "id": "UPDATE-45"}
+        with mock.patch.object(cli.WORK, "lookup", return_value=task), mock.patch.object(cli.WORK, "user_id", return_value=42), \
+                mock.patch.object(cli.WORK, "accepted_by", side_effect=[None, 43, 42]):
+            for _ in range(2):
+                with self.assertRaises(cli.SheriffError):
+                    cli.install_task(info)
+            self.assertEqual(cli.install_task(info), ("Install Sheriff (UPDATE-45)", "Closes #45\n\n"))
+
+    def test_doctor_rejects_tag_only_extra_tags_and_disabled_policies(self):
+        main = {"type": "branch", "name": "main"}
+        tag = {"type": "tag", "name": "main"}
+        for configured, policies, expected in [(True, [main], True), (True, [main, tag], False), (True, [tag], False), (False, [main], False)]:
+            current = {"deployment_branch_policy": cli.BRANCH_POLICY if configured else None}
+            with mock.patch.object(cli, "gh_json", side_effect=[current, [{"branch_policies": policies}]]):
+                self.assertEqual(cli.only_default_branch({"repo": "o/r", "branch": "main"}, "work-state"), expected)
+
     def test_the_trigger_files_arrive_as_one_commit_and_only_our_own_install_prs_are_closed(self):
         posted, closed = [], []
         listed = [{"number": 1, "headRefName": "sheriff-install-20261122000000-abc123", "title": "Install Sheriff", "author": {"login": "me"}},
@@ -428,7 +451,7 @@ class InstallCommitTests(unittest.TestCase):
             if any(arg.endswith("/git/refs") for arg in args):
                 posted.append(("ref", args))
             return "me\n" if args[:2] == ["api", "user"] else ""
-        with mock.patch.object(cli, "template_text", side_effect=lambda name: name), \
+        with mock.patch.object(cli, "template_text", side_effect=lambda name, pin: name), \
              mock.patch.object(cli, "remote_file", return_value=None), \
              mock.patch.object(cli, "gh_json", side_effect=fake_json), mock.patch.object(cli, "gh", side_effect=fake_gh), \
              mock.patch.object(cli, "verify_install_pr") as verify, mock.patch("builtins.print"):
@@ -517,6 +540,16 @@ class WorkStateDoctorTests(unittest.TestCase):
 
 
 class StatusMirrorTests(unittest.TestCase):
+    def test_doctor_reports_unreadable_board_and_missing_status_options(self):
+        with mock.patch.object(cli.WORK, "board_status", side_effect=cli.WORK.WorkError("denied")):
+            self.assertIn("denied", cli.board_problems("Work", None)[0])
+        result = {"no_status_option": ["Parked"], "missing": 1, "differ": 2}
+        with mock.patch.object(cli.WORK, "board_status", return_value=result) as read, mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            self.assertIn("Parked", cli.board_problems("Work", "since")[0])
+        read.assert_called_once_with("Work", False, "since")
+        self.assertIn("1 missing issue(s), 2 Status differences", out.getvalue())
+
+
     def test_org_manifest_asks_for_projects_write_and_user_manifest_does_not(self):
         self.assertEqual(cli.manifest("Acme", 8000, "Organization")["default_permissions"]["organization_projects"], "write")
         self.assertNotIn("organization_projects", cli.manifest("Acme", 8000, "User")["default_permissions"])
@@ -1181,6 +1214,34 @@ class BoardItemsTests(unittest.TestCase):
 
 
 class ReviewFindingTests(unittest.TestCase):
+    def test_tag_named_main_is_not_a_branch_policy(self):
+        current = {"deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True}}
+        policies = {"branch_policies": [{"id": 2, "name": "main", "type": "tag"}]}
+        with mock.patch.object(cli, "gh_status", return_value=True), mock.patch.object(cli, "DRY_RUN", True), \
+                mock.patch.object(cli, "gh_json", side_effect=[current, [policies]]), mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            cli.ensure_environment({"repo": "o/r", "branch": "main"})
+        self.assertIn("remove the tag policy 'main'", out.getvalue())
+        self.assertIn("limit the 'sheriff' environment to main", out.getvalue())
+
+    def test_unreadable_policies_block_install(self):
+        current = {"deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True}}
+        with mock.patch.object(cli, "gh_status", return_value=True), mock.patch.object(cli, "DRY_RUN", True), \
+                mock.patch.object(cli, "gh_json", side_effect=[current, cli.SheriffError("403")]), self.assertRaises(cli.SheriffError):
+            cli.ensure_environment({"repo": "o/r", "branch": "main"})
+
+    def test_a_pinned_install_uses_its_own_release_template(self):
+        with mock.patch.object(cli, "remote_file", return_value="pinned") as remote, \
+                mock.patch.object(cli, "pr_workflow_names", return_value=[]), mock.patch.object(cli, "required_contexts"), mock.patch("builtins.print"):
+            cli.wanted_trigger_files({"repo": "o/r", "branch": "main"}, "v1.1.0")
+        self.assertEqual({call.args[2] for call in remote.call_args_list}, {"v1.1.0"})
+
+    def test_first_run_follows_the_dispatched_run_even_with_other_events(self):
+        with mock.patch.object(cli, "gh", return_value="https://github.com/o/r/actions/runs/44\n"), \
+                mock.patch.object(cli, "run_ids", side_effect=[set(), {44, 99}]), \
+                mock.patch.object(cli, "gh_json", return_value={"status": "completed", "conclusion": "success"}) as read, mock.patch("builtins.print"):
+            cli.first_run({"repo": "o/r", "branch": "main"})
+        self.assertEqual(read.call_args.args[0][2], "44")
+
     def test_a_graphql_read_naming_mutation_is_not_a_write(self):
         read = json.dumps({"query": 'query{repository(owner:"mutation-testing",name:"mutation"){id}}'})
         self.assertFalse(cli.writes(["api", "graphql", "--input", "-"], read))
@@ -1220,21 +1281,21 @@ class ReviewFindingTests(unittest.TestCase):
     def test_a_dry_run_lists_the_branch_policies_an_existing_environment_would_lose(self):
         out = io.StringIO()
         current = {"deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True}}
-        policies = {"branch_policies": [{"id": 1, "name": "main"}, {"id": 2, "name": "release/*"}]}
+        policies = {"branch_policies": [{"id": 1, "name": "main", "type": "branch"}, {"id": 2, "name": "release/*", "type": "branch"}]}
         cli.DRY_RUN = True
         self.addCleanup(setattr, cli, "DRY_RUN", False)
-        with mock.patch.object(cli, "gh_status", lambda args: True), mock.patch.object(cli, "gh_json", lambda args, stdin=None: policies if args[1].endswith("policies") else current), \
+        with mock.patch.object(cli, "gh_status", lambda args: True), mock.patch.object(cli, "gh_json", lambda args, stdin=None: [policies] if args[-1].endswith("policies") else current), \
                 mock.patch("sys.stdout", out):
             cli.ensure_environment({"repo": "o/r", "branch": "main"})
         self.assertEqual(out.getvalue().splitlines(), ["would remove the branch policy 'release/*' from the 'sheriff' environment"])
 
     def test_a_differently_configured_environment_still_has_its_policies_read(self):
         out = io.StringIO()
-        policies = {"branch_policies": [{"id": 2, "name": "dev"}]}
+        policies = {"branch_policies": [{"id": 2, "name": "dev", "type": "branch"}]}
         cli.DRY_RUN = True
         self.addCleanup(setattr, cli, "DRY_RUN", False)
         with mock.patch.object(cli, "gh_status", lambda args: True), \
-                mock.patch.object(cli, "gh_json", lambda args, stdin=None: policies if args[1].endswith("policies") else {"deployment_branch_policy": None}), \
+                mock.patch.object(cli, "gh_json", lambda args, stdin=None: [policies] if args[-1].endswith("policies") else {"deployment_branch_policy": None}), \
                 mock.patch("sys.stdout", out):
             cli.ensure_environment({"repo": "o/r", "branch": "main"})
         self.assertIn("would remove the branch policy 'dev'", out.getvalue())

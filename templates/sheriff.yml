@@ -225,7 +225,7 @@ jobs:
       pull-requests: read
     concurrency:
       group: sheriff-state
-      cancel-in-progress: false
+      queue: max
     steps:
       - name: Move each task's Stage from pull request and release facts
         id: state
@@ -255,7 +255,7 @@ jobs:
       deployment: false
     concurrency:
       group: sheriff-board
-      cancel-in-progress: false
+      queue: max
     steps:
       - name: Enroll issues and copy Stage to Status
         uses: nick-the-dev/gh-sheriff/actions/board@v1 # zizmor: ignore[unpinned-uses] follows Sheriff v1 so fixes arrive without a pull request

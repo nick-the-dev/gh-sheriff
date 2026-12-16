@@ -181,10 +181,10 @@ def known_app_id(slug):
 
 def env_secret_names(repo, environment=ENVIRONMENT):
     try:
-        data = gh_json(["api", "repos/" + repo + "/environments/" + environment + "/secrets"])
+        pages = gh_json(["api", "--paginate", "--slurp", "repos/" + repo + "/environments/" + environment + "/secrets"])
     except SheriffError:
         return set()
-    return {item["name"] for item in (data or {}).get("secrets", [])}
+    return {item["name"] for page in pages for item in page["secrets"]}
 
 
 def set_env_secret(repo, name, value, environment=ENVIRONMENT):
@@ -194,26 +194,47 @@ def set_env_secret(repo, name, value, environment=ENVIRONMENT):
     gh(["secret", "set", name, "--env", environment, "--repo", repo], stdin=value)
 
 
+BRANCH_POLICY = {"protected_branches": False, "custom_branch_policies": True}
+
+
+def deployment_policies(path):
+    pages = gh_json(["api", "--paginate", "--slurp", path + "/deployment-branch-policies"])
+    if not pages or not all(isinstance(page, dict) and isinstance(page.get("branch_policies"), list) for page in pages):
+        raise SheriffError("cannot read deployment policies for " + path)
+    return [policy for page in pages for policy in page["branch_policies"]]
+
+
+def only_default_branch(info, environment):
+    path = "repos/" + info["repo"] + "/environments/" + environment
+    try:
+        current = gh_json(["api", path])
+        if not isinstance(current, dict) or current.get("deployment_branch_policy") != BRANCH_POLICY:
+            return False
+        return [(p.get("type"), p["name"]) for p in deployment_policies(path)] == [("branch", info["branch"])]
+    except SheriffError:
+        return False
+
+
 def ensure_environment(info, environment=ENVIRONMENT):
-    repo, path, wanted = info["repo"], "repos/" + info["repo"] + "/environments/" + environment, {"protected_branches": False, "custom_branch_policies": True}
+    path = "repos/" + info["repo"] + "/environments/" + environment
     current = gh_json(["api", path]) if gh_status(["api", path]) else None
-    configured = bool(current) and current.get("deployment_branch_policy") == wanted
+    configured = bool(current) and current.get("deployment_branch_policy") == BRANCH_POLICY
     if not configured:
         change(("set" if current else "create") + " the '" + environment + "' environment for custom branch policies",
-               ["api", "-X", "PUT", path, "--input", "-"], json.dumps({"deployment_branch_policy": wanted}))
-    try:
-        policies = (gh_json(["api", path + "/deployment-branch-policies"]) if current or not DRY_RUN else None) or {}
-    except SheriffError:
-        policies = {}
-    names = {item.get("name") for item in policies.get("branch_policies", [])}
-    for extra in names - {info["branch"]}:
-        policy = next(item for item in policies["branch_policies"] if item.get("name") == extra)
-        change("remove the branch policy '" + str(extra) + "' from the '" + environment + "' environment",
-               ["api", "-X", "DELETE", path + "/deployment-branch-policies/" + str(policy["id"])])
-    if info["branch"] not in names:
+               ["api", "-X", "PUT", path, "--input", "-"], json.dumps({"deployment_branch_policy": BRANCH_POLICY}))
+    policies = deployment_policies(path) if current or not DRY_RUN else []
+    if any(p.get("type") not in ("branch", "tag") for p in policies):
+        raise SheriffError("cannot confirm the deployment policy type for " + environment)
+    extra = [p for p in policies if p["type"] != "branch" or p["name"] != info["branch"]]
+    if len(extra) == len(policies):
         change("limit the '" + environment + "' environment to " + info["branch"],
                ["api", "-X", "POST", path + "/deployment-branch-policies", "-f", "name=" + info["branch"], "-f", "type=branch"])
-    if not DRY_RUN or (configured and names == {info["branch"]}):
+    for policy in extra:
+        change("remove the " + policy["type"] + " policy '" + policy["name"] + "' from the '" + environment + "' environment",
+               ["api", "-X", "DELETE", path + "/deployment-branch-policies/" + str(policy["id"])])
+    if not DRY_RUN and not only_default_branch(info, environment):
+        raise SheriffError("could not verify the deployment restriction for " + environment)
+    if not DRY_RUN or (configured and policies and not extra):
         say("ok  environment '" + environment + "' is limited to " + info["branch"])
 
 
@@ -521,7 +542,7 @@ def ensure_secrets(info, names, rotate=False):
 
 
 RELEASE = "v1"
-VERSION = "1.12.0"
+VERSION = "1.13.0"
 SHERIFF_REPO = "nick-the-dev/gh-sheriff"
 FOLLOW_REF = re.compile(r"(nick-the-dev/gh-sheriff/actions/[a-z-]+)@v1 # zizmor: ignore\[unpinned-uses\][^\n]*")
 PINNED_REF = re.compile(r"nick-the-dev/gh-sheriff/actions/[a-z-]+@(v\d+\.\d+\.\d+)")
@@ -531,8 +552,12 @@ DEPENDABOT = "version: 2\nupdates:\n  - package-ecosystem: github-actions\n    d
 ACTIONS_UPDATES = re.compile(r"package-ecosystem:\s*[\"']?github-actions")
 
 
-def template_text(name):
-    released = remote_file(SHERIFF_REPO, "templates/" + name, RELEASE)
+def template_text(name, pin=""):
+    released = remote_file(SHERIFF_REPO, "templates/" + name, pin or RELEASE)
+    if pin:
+        if released is None:
+            raise SheriffError("cannot read " + name + " from Sheriff " + pin)
+        return released
     if released is None:
         say("..  cannot read Sheriff " + RELEASE + "'s templates; using the installed copy (gh extension upgrade sheriff)")
         return (HOME / "templates" / name).read_text()
@@ -673,7 +698,7 @@ def render_template(text, ci_names, pin=""):
 
 def wanted_trigger_files(info, pin=""):
     names = pr_workflow_names(info["repo"], info["branch"], required_contexts(info["repo"], info["branch"]))
-    return {name: render_template(template_text(name), names, pin) for name in TEMPLATES}
+    return {name: render_template(template_text(name, pin), names, pin) for name in TEMPLATES}
 
 
 def trigger_files_current(info, pin=""):
@@ -744,6 +769,21 @@ def verify_install_pr(repo, number, head_sha, paths):
         raise SheriffError("pull request " + str(number) + " changes " + ", ".join(sorted(files)) + ", not only the trigger files")
 
 
+def install_task(info):
+    number = info.get("issue")
+    if not number and not info.get("personal_update"):
+        return "Install Sheriff", ""
+    if not number or number <= 0:
+        raise SheriffError("individual reviews require --issue NUMBER for an accepted Sheriff update task")
+    WORK.use_repo(info["repo"])
+    item = WORK.lookup(number)
+    if not item["open"] or item["decision"] or not item["id"]:
+        raise SheriffError("--issue must name an open task with a task ID")
+    if info.get("personal_update") and WORK.accepted_by(item) != WORK.user_id():
+        raise SheriffError("run the update as the person who accepted this task")
+    return "Install Sheriff (" + item["id"] + ")", "Closes #" + str(number) + "\n\n"
+
+
 def ensure_trigger_files(info, wait_merge=True, pin=""):
     repo, branch = info["repo"], info["branch"]
     wanted = wanted_files(info, pin)
@@ -751,15 +791,20 @@ def ensure_trigger_files(info, wait_merge=True, pin=""):
     if not stale:
         say("ok  trigger files are current on " + branch)
         return None
+    if DRY_RUN and info.get("personal_update") and not info.get("issue"):
+        say("--  include --issue NUMBER for your accepted update task when applying this change")
+        title, link = "Install Sheriff", ""
+    else:
+        title, link = install_task(info)
     if DRY_RUN:
-        say("would open the pull request 'Install Sheriff' with " + ", ".join(sorted(stale)) + (" and wait for it to merge" if wait_merge else ""))
+        say("would open the pull request '" + title + "' with " + ", ".join(sorted(stale)) + (" and wait for it to merge" if wait_merge else ""))
         return None
     me = gh(["api", "user", "--jq", ".login"]).strip()
     listed = gh_json(["pr", "list", "--repo", repo, "--state", "open", "--limit", "200",
                       "--json", "number,headRefName,isCrossRepository,title,author"]) or []
     for stale_pr in listed:
         if (INSTALL_BRANCH.fullmatch(str(stale_pr.get("headRefName") or "")) and not stale_pr.get("isCrossRepository")
-                and stale_pr.get("title") == "Install Sheriff" and (stale_pr.get("author") or {}).get("login") == me):
+                and stale_pr.get("title") == title and (stale_pr.get("author") or {}).get("login") == me):
             gh(["pr", "close", str(stale_pr["number"]), "--repo", repo, "--delete-branch", "--comment", "Replaced by a newer gh sheriff install."])
             say("ok  closed the older install pull request #" + str(stale_pr["number"]))
     work = "sheriff-install-" + time.strftime("%Y%m%d%H%M%S") + "-" + secrets.token_hex(3)
@@ -771,9 +816,9 @@ def ensure_trigger_files(info, wait_merge=True, pin=""):
         "message": "Install Sheriff: update the trigger files", "tree": tree, "parents": [base_sha]}))["sha"]
     gh(["api", "-X", "POST", "repos/" + repo + "/git/refs", "-f", "ref=refs/heads/" + work, "-f", "sha=" + head_sha])
     created = gh_json(["api", "-X", "POST", "repos/" + repo + "/pulls", "--input", "-"], json.dumps({
-        "title": "Install Sheriff", "head": work, "base": branch,
-        "body": "Adds or updates Sheriff's files (" + ", ".join("`" + path + "`" for path in sorted(stale)) + ") to match the released "
-                "Sheriff templates (https://github.com/nick-the-dev/gh-sheriff/tree/v1/templates)" + (", pinned to " + pin + " with Dependabot "
+        "title": title, "head": work, "base": branch,
+        "body": link + "Adds or updates Sheriff's files (" + ", ".join("`" + path + "`" for path in sorted(stale)) + ") to match the released "
+                "Sheriff templates (https://github.com/nick-the-dev/gh-sheriff/tree/" + (pin or RELEASE) + "/templates)" + (", pinned to " + pin + " with Dependabot "
                 "proposing updates" if pin else ", following v1") + ". Created by gh sheriff install."}))
     pr = {"url": created["html_url"], "number": created["number"]}
     verify_install_pr(repo, pr["number"], head_sha, set(stale))
@@ -810,8 +855,8 @@ def ensure_auto_merge(info):
     say("ok  auto-merge is on: a pull request merges itself once every required check is green")
 
 
-def run_ids(repo):
-    runs = gh_json(["run", "list", "--repo", repo, "--workflow", "sheriff.yml", "--limit", "20", "--json", "databaseId"]) or []
+def run_ids(repo, branch):
+    runs = gh_json(["run", "list", "--repo", repo, "--workflow", "sheriff.yml", "--branch", branch, "--event", "workflow_dispatch", "--limit", "20", "--json", "databaseId"]) or []
     return {run["databaseId"] for run in runs}
 
 
@@ -820,30 +865,29 @@ def first_run(info):
     if DRY_RUN:
         say("would start a first Sheriff run and wait for it to succeed")
         return
-    before = run_ids(repo)
-    gh(["workflow", "run", "sheriff.yml", "--repo", repo, "--ref", info["branch"]])
-    run_id = None
-    for _ in range(60):
-        fresh = sorted(run_ids(repo) - before)
-        if fresh:
-            run_id = fresh[-1]
-            break
-        time.sleep(5)
-    if run_id is None:
-        raise SheriffError("the first Sheriff run did not start")
-    conclusion = None
-    for _ in range(5):
-        for _ in range(240):
-            view = gh_json(["run", "view", str(run_id), "--repo", repo, "--json", "status,conclusion"])
-            if view.get("status") == "completed":
+    before = run_ids(repo, info["branch"])
+    response = gh(["workflow", "run", "sheriff.yml", "--repo", repo, "--ref", info["branch"]])
+    match = re.search(r"/actions/runs/(\d+)", response)
+    if match:
+        run_id = int(match.group(1))
+    else:
+        # Older gh versions do not print the run URL.
+        for _ in range(60):
+            fresh = run_ids(repo, info["branch"]) - before
+            if len(fresh) > 1:
+                raise SheriffError("multiple Sheriff dispatches started. Check the first run in Actions")
+            if fresh:
+                run_id = fresh.pop()
                 break
             time.sleep(5)
-        conclusion = view.get("conclusion") or "unfinished after 20 minutes"
-        newer = sorted(i for i in run_ids(repo) - before if i > run_id)
-        if conclusion != "cancelled" or not newer:
+        else:
+            raise SheriffError("the first Sheriff run did not start")
+    for _ in range(240):
+        view = gh_json(["run", "view", str(run_id), "--repo", repo, "--json", "status,conclusion"])
+        if view.get("status") == "completed":
             break
-        say("..  run " + str(run_id) + " was replaced by a newer Sheriff run; following " + str(newer[-1]))
-        run_id = newer[-1]
+        time.sleep(5)
+    conclusion = view.get("conclusion") or "unfinished after 20 minutes"
     if conclusion != "success":
         raise SheriffError("the first Sheriff run ended " + str(conclusion) + ": gh run view " + str(run_id) + " --repo " + repo + " --log-failed")
     say("ok  first Sheriff run succeeded (run " + str(run_id) + ")")
@@ -939,8 +983,6 @@ FIELDS_QUERY = """query($owner:String!,$name:String!){repository(owner:$owner,na
  issueTypes(first:50){nodes{name}}
  issueFields(first:50){nodes{__typename ... on IssueFieldSingleSelect{id name options{name}} ... on IssueFieldText{id name}}}}}"""
 CREATE_FIELD = "mutation($input:CreateIssueFieldInput!){createIssueField(input:$input){issueField{__typename}}}"
-PROJECTS_QUERY = """query($login:String!,$title:String!){repositoryOwner(login:$login){
- ... on ProjectV2Owner{projectsV2(first:100,query:$title){nodes{id number title url}}}}}"""
 PROJECT_QUERY = """query($id:ID!){node(id:$id){... on ProjectV2{repositories(first:100){nodes{id}}
  fields(first:50){nodes{... on ProjectV2FieldCommon{databaseId name isIssueField}}} views(first:50){nodes{name}}}}}"""
 CREATE_PROJECT = "mutation($input:CreateProjectV2Input!){createProjectV2(input:$input){projectV2{id number title url}}}"
@@ -1033,8 +1075,7 @@ def wait_for_auto_add(info, project, wait):
 
 
 def find_project(info, title):
-    owner = WORK.gql(PROJECTS_QUERY, {"login": info["owner"], "title": title})["repositoryOwner"] or {}
-    return next((project for project in (owner.get("projectsV2") or {}).get("nodes") or [] if project.get("title") == title), None)
+    return WORK.matching_board(info["owner"], title)
 
 
 def view_specs(stage, decision):
@@ -1255,11 +1296,18 @@ def projects_permission_problem(info, slug):
             "'Read and write', save, then accept the new permission request on the installation (an organization owner must accept it)")
 
 
-def status_differs(title):
+def board_problems(title, since):
     try:
-        return WORK.board_status(title, False)["differ"]
-    except WORK.WorkError:
-        return 0
+        result = WORK.board_status(title, False, since or None)
+    except WORK.WorkError as exc:
+        return ["could not check board Status for " + title + ". " + str(exc)[:200]]
+    problems = []
+    if result["no_status_option"]:
+        problems.append("missing board Status options for " + ", ".join(result["no_status_option"]))
+    if result["missing"] or result["differ"]:
+        say("!!  " + str(result["missing"]) + " missing issue(s), " + str(result["differ"])
+            + " Status differences. Run Sheriff on the default branch without inputs to reconcile the board")
+    return problems
 
 
 def plan_secrets(repo):
@@ -1395,6 +1443,7 @@ def install(args):
         raise SheriffError("installing Sheriff needs admin rights on " + info["repo"])
     say("Sheriff for " + info["repo"] + " (" + ("organisation" if info["kind"] == "Organization" else "personal account") + ", default branch " + info["branch"] + ")")
     personal = personal_mode(info, args, new)
+    info.update(issue=args.issue, personal_update=personal and not new)
     interactive = sys.stdin.isatty() and not args.yes and not DRY_RUN
     ensure_environment(info)
     ensure_environment(info, REVIEW_ENVIRONMENT)
@@ -1454,6 +1503,7 @@ def update(args):
     if not repo_variable(repo, "SHERIFF_APP_SLUG"):
         raise SheriffError("Sheriff is not installed on " + repo + ": run gh sheriff install")
     say("Updating Sheriff on " + repo + " to v" + VERSION + (" (dry run: lines starting with 'would' are the changes; nothing is written)" if DRY_RUN else ""))
+    info.update(issue=args.issue, personal_update=repo_variable(repo, "SHERIFF_PERSONAL").lower() == "on")
     ensure_trigger_files(info, pin=update_pin(info, None))
     app_id = repo_variable(repo, "SHERIFF_APP_ID")
     ensure_ruleset(info, int(app_id) if app_id.isdigit() else known_app_id(slug_for(info["owner"])), True, create=False)
@@ -1511,9 +1561,7 @@ def doctor(args):
         if name not in secrets_present:
             problems.append("missing secret " + name + " in the '" + ENVIRONMENT + "' environment")
     for environment in (ENVIRONMENT, REVIEW_ENVIRONMENT):
-        policies = subprocess.run(["gh", "api", "repos/" + repo + "/environments/" + environment + "/deployment-branch-policies",
-                                   "--jq", "[.branch_policies[].name]"], capture_output=True, text=True, check=False)
-        if policies.returncode or json.loads(policies.stdout or "[]") != [info["branch"]]:
+        if not only_default_branch(info, environment):
             problems.append("the '" + environment + "' environment is not limited to " + info["branch"] + " alone")
     pin = installed_pin(info)
     update_lines, update_problems = update_notes(info, pin)
@@ -1546,6 +1594,8 @@ def doctor(args):
         if info["kind"] == "Organization":
             board_app = repo_variable(repo, "SHERIFF_BOARD_APP")
             if board_app:
+                if not only_default_branch(info, "work-state"):
+                    problems.append("the 'work-state' environment is not limited to " + info["branch"] + " alone")
                 available = env_secret_names(repo, "work-state")
                 for name in ("WORK_APP_ID", "WORK_APP_KEY_B64"):
                     if name not in available:
@@ -1556,9 +1606,7 @@ def doctor(args):
         else:
             say("--  GitHub Apps cannot write user-owned boards, so Status is mirrored only when you run gh sheriff task board-status --apply with your own gh login")
         WORK.use_repo(repo)
-        stale = status_differs(title)
-        if stale:
-            say("!!  " + str(stale) + " board item(s) have a built-in Status that differs from their Stage: run gh sheriff task board-status --apply")
+        problems += board_problems(title, repo_variable(repo, "SHERIFF_WORK_STATE_SINCE") if info["kind"] == "Organization" else None)
     elif not args.no_work_state:
         say("--  work state is off (repository variable SHERIFF_WORK_STATE is not 'on'); gh sheriff update --work-state on turns it on")
     for line in merge_notes(repo, repo_variable(repo, "SHERIFF_MERGE_MODE")) + update_lines:
@@ -1686,6 +1734,8 @@ def main(argv=None):
     update_parser.add_argument("--work-state", choices=("on", "off"), help="turn work state on (Verified evidence is audited only for issues closed from now) or off")
     update_parser.add_argument("--project-name", help="the existing board to use with --work-state on, saved as SHERIFF_PROJECT")
     update_parser.add_argument("--dry-run", action="store_true", help="change nothing; print every change update would make")
+    for command in (install_parser, update_parser):
+        command.add_argument("--issue", type=int, help="link the generated pull request to an accepted update task by issue number")
     models_parser = sub.add_parser("models", help="choose the cheap first-pass and the final reviewer")
     models_parser.add_argument("--repo", help="owner/name (default: the repository in the current folder)")
     models_parser.add_argument("--first-pass", help="provider:model, or '' for none")
@@ -1720,7 +1770,7 @@ def main(argv=None):
         if args.command == "task":
             return WORK.run_cli(args)
         return {"models": models, "stats": stats, "doctor": doctor}[args.command](args)
-    except (SheriffError, PLAN.accounts.Paused, REVIEWERS.ReviewerError) as exc:
+    except (SheriffError, WORK.WorkError, PLAN.accounts.Paused, REVIEWERS.ReviewerError) as exc:
         say("!!  " + str(exc))
         return 1
     except KeyboardInterrupt:

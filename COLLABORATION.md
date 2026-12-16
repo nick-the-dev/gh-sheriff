@@ -148,7 +148,7 @@ acceptance determines the owner. Never edit or delete the history to transfer ow
 | Open an issue | Sheriff's usual planning rules still apply. The author's account also needs `auto_plan: true`. |
 | Comment `/sheriff sponsor` | Fund planning on this issue until acceptance. A trusted person can then request `/sheriff plan`. |
 | Run `gh sheriff task accept <ID>` or comment `/sheriff accept` | Take responsibility for future implementation, replans and reviews. A new acceptance transfers responsibility. Coordinate release of the previous worker's claim separately. |
-| Open a PR | Include exactly one closing reference such as `Closes #7` to the accepted task in this repository. A task ID in the title must agree. |
+| Open a PR | Include exactly one closing reference such as `Closes #7` to the accepted task in this repository. End the PR title with the matching task ID in parentheses, for example `(EXPORT-7)`, so work state also tracks the merge. |
 | Have a shared App or another identity open the PR | The accepted owner comments `/sheriff authorize 9 <full-head-sha>` on the task for PR #9. Repeat for each new head. Trigger review with `gh workflow run sheriff.yml -f pr=9 -f review=true`. |
 
 A PR opened under the accepted owner's own GitHub identity needs no extra comment. A review unlock changes

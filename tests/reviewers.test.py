@@ -36,6 +36,21 @@ class OutputTests(unittest.TestCase):
                 with self.assertRaises(reviewers.ReviewerError) as error:
                     reviewers.run((provider, "model"), "prompt", folder, env)
                 self.assertNotIn("private diagnostic", str(error.exception))
+                self.assertEqual(list(pathlib.Path(folder).iterdir()), [])
+
+    def test_successful_opencode_run_removes_its_private_state(self):
+        def finish(command, *, env, **kwargs):
+            self.assertTrue(pathlib.Path(env["OPENCODE_CONFIG"]).is_file())
+            data = pathlib.Path(env["XDG_DATA_HOME"])
+            data.mkdir()
+            (data / "session").write_text("fixture")
+            return mock.Mock(returncode=0, stdout='{"type":"text","part":{"text":"ok"}}\n{"type":"step_finish"}')
+
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(tempfile, "tempdir", folder), \
+                mock.patch.object(reviewers.subprocess, "run", side_effect=finish):
+            result = reviewers.run(("opencode", "model"), "prompt", folder, {"OPENCODE_API_KEY": "fixture"})
+            self.assertEqual(result["text"], "ok")
+            self.assertEqual(list(pathlib.Path(folder).iterdir()), [])
 
     def test_claude_result_and_usage(self):
         raw = json.dumps({"result": "ok\nVERDICT: CLEAN", "is_error": False, "total_cost_usd": 0.5,

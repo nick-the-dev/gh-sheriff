@@ -7,6 +7,31 @@ release is made.
 
 ## [Unreleased]
 
+## [1.13.0] - 2026-12-16
+
+### Added
+
+- Use `--issue NUMBER` on install or update to link the workflow pull request to a task.
+  An existing individual-account setup requires the caller's accepted task when the files change.
+- Stage and board jobs queue up to 100 pending runs per group so bursts of issues can sync in order of arrival at the queue.
+
+### Fixed
+
+- Recheck authorization after reading credentials, remove temporary OpenCode data, and stop legacy review
+  workflows from passing shared credentials when individual accounts are selected.
+- Count both stages of a two-pass review. Require standalone unlock commands after edits.
+  Ignore edited decision replies and reject plans with an empty decision section.
+- Preserve older verification evidence, check for claim and next-action changes before writing,
+  and use the exact project ID for direct Status updates. Reject ambiguous project names.
+- Check environment policy types and the optional board environment. Follow the installer dispatch,
+  use the selected template for pins and recognize task titles with an issue number.
+
+### Upgrading
+
+Run `gh extension upgrade sheriff`, then `gh sheriff update --dry-run`. Merge the workflow change
+to enable queuing. On individual accounts, accept the upgrade task first and use
+`gh sheriff update --issue NUMBER`. A new installation still needs no provider credential in this mode.
+
 ## [1.12.0] - 2026-12-16
 
 ### Fixed
@@ -295,7 +320,8 @@ First versioned release. Sheriff is in beta: behaviour, settings and messages ca
   a person set is never changed.
 - Plans and reviews are written in plain language.
 
-[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.12.0...HEAD
+[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.13.0...HEAD
+[1.13.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.12.0...v1.13.0
 [1.12.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.11.0...v1.12.0
 [1.11.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.10.1...v1.11.0
 [1.10.1]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.10.0...v1.10.1

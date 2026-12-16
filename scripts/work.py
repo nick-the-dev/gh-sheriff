@@ -27,7 +27,7 @@ CLAIM_FIELD = "Claimed by"
 CLAIM_SETTLE = 3
 ID = r"[A-Z][A-Z0-9-]+"
 ID_RE = re.compile(ID)
-ISSUE_TITLE_RE = re.compile(r"^(" + ID + r"): ")
+ISSUE_TITLE_RE = re.compile(r"^(" + ID + r")(?: #\d+)?: ")
 PR_TITLE_RE = re.compile(r"\((" + ID + r")\)$")
 SHA_RE = re.compile(r"[0-9a-f]{40}")
 AGENT_MARK = "<!-- sheriff-ack -->"
@@ -376,7 +376,8 @@ def derive(item, prs, released):
     return target if FORWARD.index(target) > rank else None
 
 
-EVIDENCE_QUERY = "query($ids:[ID!]!){nodes(ids:$ids){... on Issue{id comments(last:100){nodes{body}}}}}"
+EVIDENCE_QUERY = """query($ids:[ID!]!,$before:String){nodes(ids:$ids){... on Issue{id
+ comments(last:100,before:$before){pageInfo{hasPreviousPage startCursor} nodes{body}}}}}"""
 
 
 def marked_sha(body):
@@ -389,7 +390,14 @@ def recorded(items):
     found = {}
     for start in range(0, len(items), 100):
         for node in filter(None, gql(EVIDENCE_QUERY, {"ids": [item["node"] for item in items[start:start + 100]]})["nodes"]):
-            found[node["id"]] = {marked_sha((entry or {}).get("body")) for entry in (node.get("comments") or {}).get("nodes") or []} - {None}
+            markers = found[node["id"]] = set()
+            page = node.get("comments") or {}
+            while True:
+                markers.update(filter(None, (marked_sha((entry or {}).get("body")) for entry in page.get("nodes") or [])))
+                if not (page.get("pageInfo") or {}).get("hasPreviousPage"):
+                    break
+                variables = {"ids": [node["id"]], "before": page["pageInfo"]["startCursor"]}
+                page = gql(EVIDENCE_QUERY, variables)["nodes"][0]["comments"]
     return found
 
 
@@ -458,7 +466,9 @@ def reopen(item):
 def unchanged(item):
     node = gql(FRESH_QUERY, {"id": item["node"]})["node"] or {}
     values = field_values(node)
-    return (node.get("state") == "OPEN", values.get(FIELDS["stage"]), values.get(FIELDS["verify"])) == (item["open"], item["stage"], item["verify"])
+    return (node.get("state") == ("OPEN" if item["open"] else "CLOSED")
+            and values.get(FIELDS["stage"]) == item["stage"] and values.get(FIELDS["verify"]) == item["verify"]
+            and values.get(CLAIM_FIELD) == item.get("claimed_by") and values.get(FIELDS["next"]) == item.get("next"))
 
 
 def audited(item, since):
@@ -558,8 +568,8 @@ def read_text(path):
     return sys.stdin.read() if path == "-" else open(path, encoding="utf-8").read()
 
 
-BOARD_QUERY = """query($login:String!,$title:String!){repositoryOwner(login:$login){
- ... on ProjectV2Owner{projectsV2(first:20,query:$title){nodes{id title}}}}}"""
+BOARD_QUERY = """query($login:String!,$title:String!,$cursor:String){repositoryOwner(login:$login){
+ ... on ProjectV2Owner{projectsV2(first:100,query:$title,after:$cursor){pageInfo{hasNextPage endCursor} nodes{id number title url}}}}}"""
 ADD_ITEM = """mutation($project:ID!,$content:ID!){addProjectV2ItemById(input:{projectId:$project,contentId:$content}){item{id}}}"""
 
 
@@ -571,12 +581,29 @@ def board_title(repo):
     return variable("SHERIFF_PROJECT") or default_board(repo)
 
 
+def matching_board(login, title, optional=False):
+    cursor, match = None, None
+    while True:
+        try:
+            owner = gql(BOARD_QUERY, {"login": login, "title": title, "cursor": cursor}).get("repositoryOwner") or {}
+        except WorkError:
+            if optional:
+                return None
+            raise
+        page = owner.get("projectsV2") or {}
+        for node in page.get("nodes") or []:
+            if node["title"] != title:
+                continue
+            if match:
+                raise WorkError("multiple projects named '" + title + "'. Choose a unique project title")
+            match = node
+        if not (page.get("pageInfo") or {}).get("hasNextPage"):
+            return match
+        cursor = page["pageInfo"]["endCursor"]
+
+
 def board_id(title):
-    try:
-        owner = gql(BOARD_QUERY, {"login": REPO.split("/")[0], "title": title}).get("repositoryOwner") or {}
-    except WorkError:
-        return None
-    return next((node["id"] for node in (owner.get("projectsV2") or {}).get("nodes") or [] if node.get("title") == title), None)
+    return (matching_board(REPO.split("/")[0], title, optional=True) or {}).get("id")
 
 
 ITEMS_QUERY = """query($id:ID!,$cursor:String){node(id:$id){... on ProjectV2{title
@@ -617,13 +644,16 @@ def board_state(project):
     return BOARDS[project]
 
 
-def mirror_status(issue_node, stage):
+def mirror_status(issue_node, stage, board=None):
     if not stage:
         return
     try:
+        board = board or board_id(board_title(REPO))
+        if not board:
+            return
         nodes = ((gql(ITEM_QUERY, {"issue": issue_node}).get("node") or {}).get("projectItems") or {}).get("nodes") or []
         for entry in nodes:
-            if entry["project"]["title"] != board_title(REPO) or (entry.get("status") or {}).get("name") == stage:
+            if entry["project"]["id"] != board or (entry.get("status") or {}).get("name") == stage:
                 continue
             state = board_state(entry["project"]["id"])
             if not state["field"]:
@@ -781,8 +811,8 @@ def new_task(known, args):
     links = [(made["id"], entry["node"]) for entry in blockers] + [(entry["node"], made["id"]) for entry in blocked]
     for issue, blocking in links:
         gql(BLOCK_MUTATION, {"issue": issue, "blocking": blocking})
-    if not decision:
-        mirror_status(made["id"], "Candidate")
+    if not decision and board:
+        mirror_status(made["id"], "Candidate", board)
     return {"id": task, "number": made["number"], "url": made["url"], "on_board": bool(board),
             "blocked_by": [entry["number"] for entry in blockers], "blocks": [entry["number"] for entry in blocked]}
 

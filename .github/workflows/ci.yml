@@ -40,5 +40,7 @@ jobs:
       - name: Lint workflows, templates and actions
         run: |
           set -eu
-          actionlint .github/workflows/*.yml templates/*.yml
+          actionlint .github/workflows/*.yml templates/sheriff-relay.yml
+          # 1.7.12 predates GitHub's queue key. permissions.test.py checks both occurrences.
+          actionlint -ignore '^unexpected key "queue" for "concurrency" section\.' templates/sheriff.yml
           zizmor --offline .github/workflows/ templates/ actions/

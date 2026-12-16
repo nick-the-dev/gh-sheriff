@@ -23,7 +23,8 @@ SHA = re.compile(r"[0-9a-f]{40}")
 DEFAULT_FINAL = ("claude", "claude-opus-5-5")
 MARKER = re.compile(r"<!--\s*sheriff-review\s+sha=([0-9a-f]{40})\s+base=([0-9a-f]{40})(?:\s+patch=[0-9a-f]{40})?\s+stage=(first|final|budget|reuse)\s+model=(\S+)\s+verdict=(clean|blocked)\s*-->")
 START = re.compile(r"<!--\s*sheriff-start\s+sha=([0-9a-f]{40})\s+base=([0-9a-f]{40})\s+plan=(first|final)\s*-->")
-UNLOCK = re.compile(r"^\s*/sheriff review\s*$", re.M)
+UNLOCK = re.compile(r"\s*/sheriff review\s*")
+FIRST_PASS = "<!-- sheriff-first-pass -->"
 DOCS_SUFFIXES = (".md", ".mdx", ".rst")
 RULE_FILES = ("agents.md", "claude.md", "gemini.md", "copilot-instructions.md")
 REVIEWS_QUERY = """query($owner:String!,$name:String!,$number:Int!,$cursor:String){repository(owner:$owner,name:$name){pullRequest(number:$number){
@@ -61,7 +62,7 @@ def output(**values):
     if path:
         with open(path, "a", encoding="utf-8") as handle:
             handle.write(lines)
-    print(json.dumps({key: value for key, value in values.items() if key not in ("verdict", "stage")}), flush=True)
+    print(json.dumps({key: value for key, value in values.items() if key not in ("verdict", "stage", "counts")}), flush=True)
 
 
 def bare(login):
@@ -162,19 +163,24 @@ def unlocker(login, author, listed):
 def history(number, slug, listed=()):
     author, reviews = app_reviews(number, slug)
     counts = {"first": 0, "final": 0, "unlocks": 0, "edited": False}
+    last_edit = ""
     for review in reviews:
         if review.get("lastEditedAt") and bare((review.get("editor") or {}).get("login")) != slug:
-            counts["edited"] = True
+            last_edit = max(last_edit, review["lastEditedAt"])
             counts["final"] += 1
             continue
         lines = str(review.get("body") or "").rstrip().splitlines()
         match = (MARKER.fullmatch(lines[-1].strip()) or START.fullmatch(lines[-1].strip())) if lines else None
         if match and match.group(3) in ("first", "final"):
             counts[match.group(3)] += 1
+        if match and match.re is MARKER and match.group(3) != "first" and lines[-2:-1] == [FIRST_PASS]:
+            counts["first"] += 1
     comments = flat(gh_json(["api", "--paginate", "--slurp", "repos/{owner}/{repo}/issues/" + str(number) + "/comments"]))
-    counts["unlocks"] = sum(1 for row in comments if UNLOCK.search(str(row.get("body") or ""))
-                            and row.get("created_at") and row.get("updated_at") == row.get("created_at")
-                            and unlocker(str((row.get("user") or {}).get("login") or ""), author, listed))
+    unlocks = [row["created_at"] for row in comments if UNLOCK.fullmatch(str(row.get("body") or ""))
+               and row.get("created_at") and row.get("updated_at") == row.get("created_at")
+               and unlocker(str((row.get("user") or {}).get("login") or ""), author, listed)]
+    counts["unlocks"] = len(unlocks)
+    counts["edited"] = bool(last_edit) and not any(at >= last_edit for at in unlocks)
     return counts
 
 
@@ -297,8 +303,6 @@ def reserve(args):
         return output(skip="already reviewed at this head and base", **empty)
     listed = tuple(name.strip().lower() for name in (args.unlock_authors or "").split(",") if name.strip())
     counts = history(args.pr, slug, listed)
-    if counts["edited"] and counts["unlocks"]:
-        counts["edited"] = False
     if accounts.enabled():
         try:
             if planning and not plan_version:
@@ -372,9 +376,10 @@ def run_reviews(args):
 
 def comment(record):
     head = record["head"]
+    first = record["stage"] != "first" and any(step["stage"] == "first" for step in record.get("usage", []))
     return (planner.ICON + "**Sheriff review** (" + record["stage"] + ", `" + record["model"] + "`, head `" + head[:12] + "`): **" + record["verdict"] + "**\n\n"
             + (record["body"] or "No findings.").replace("<!--", "&lt;!--")[:COMMENT_LIMIT] + "\n\n"
-            + "<!-- sheriff-review sha=" + head + " base=" + record["base"]
+            + (FIRST_PASS + "\n" if first else "") + "<!-- sheriff-review sha=" + head + " base=" + record["base"]
             + " stage=" + record["stage"] + " model=" + record["model"]
             + " verdict=" + record["verdict"] + " -->")
 

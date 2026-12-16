@@ -275,6 +275,8 @@ def runner(reviewers, binding, check, operation):
         # Do not let either CLI discover ambient logins, GitHub or the vault session.
         with tempfile.TemporaryDirectory(prefix="sheriff-home-") as home:
             env["HOME"] = home
+            if check() != binding:
+                raise Paused("personal authorization changed during credential lookup")
             reserve_call(binding, operation(), spec)
             result = reviewers.run(spec, prompt, workdir, environ=env, **options)
         result["usage"]["payer_id"] = binding["payer"]

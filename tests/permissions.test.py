@@ -76,6 +76,20 @@ def whole_step(text, marker):
 
 
 class TemplatePermissionTests(unittest.TestCase):
+    def test_old_callers_cannot_fall_back_to_shared_secrets_on_individual_accounts(self):
+        legacy = (ROOT / ".github/workflows/review.yml").read_text()
+        self.assertIn("if: vars.SHERIFF_PERSONAL && vars.SHERIFF_PERSONAL != 'off'", block(legacy, "reserve"))
+        for key in ("CLAUDE_CODE_OAUTH_TOKEN", "OPENCODE_API_KEY"):
+            self.assertIn("vars.SHERIFF_PERSONAL == 'off') && secrets." + key + " || ''", block(legacy, "review"))
+
+
+    def test_pending_issue_syncs_survive_another_event_in_both_queues(self):
+        self.assertEqual(TEMPLATE.count("queue:"), 2)
+        for job in ("state", "board"):
+            self.assertIn(f"    concurrency:\n      group: sheriff-{job}\n      queue: max\n",
+                          block(TEMPLATE, job))
+            self.assertNotIn("cancel-in-progress: true", block(TEMPLATE, job))
+
     def test_the_workflow_grants_only_reads(self):
         self.assertNotIn("write", top_level(TEMPLATE).values())
 

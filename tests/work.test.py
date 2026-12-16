@@ -352,6 +352,13 @@ class SyncTest(unittest.TestCase):
 
 
 class EvidenceTest(unittest.TestCase):
+    def test_evidence_survives_more_than_a_hundred_later_comments(self):
+        pages = [{"nodes": [{"id": "N1", "comments": {"nodes": [], "pageInfo": {"hasPreviousPage": True, "startCursor": "prev"}}}]},
+                 {"nodes": [{"id": "N1", "comments": {"nodes": [{"body": "checked\n" + mark(C1)}]}}]}]
+        with mock.patch.object(work, "gql", side_effect=pages) as read:
+            self.assertEqual(work.recorded([item()]), {"N1": {C1}})
+        self.assertEqual(read.call_args.args[1], {"ids": ["N1"], "before": "prev"})
+
     def test_markers_are_read_from_each_issues_comments_in_batches_of_100(self):
         seen = []
 
@@ -408,6 +415,7 @@ class ItemTest(unittest.TestCase):
 
     def test_issue_without_a_task_prefix_has_no_id(self):
         self.assertIsNone(work.to_item(self.node("Add build step to CI"))["id"])
+        self.assertEqual(work.to_item(self.node("LOGIN-FIX #12: fix login"))["id"], "LOGIN-FIX")
 
     def test_decision_by_type_or_label(self):
         self.assertTrue(work.to_item(self.node(kind="Decision"))["decision"])
@@ -415,6 +423,11 @@ class ItemTest(unittest.TestCase):
 
 
 class UnchangedTest(unittest.TestCase):
+    def test_a_new_claim_cannot_be_cleared_by_an_older_sync(self):
+        node = ItemTest().node()
+        with mock.patch.object(work, "gql", return_value={"node": node}):
+            self.assertFalse(work.unchanged(item(stage="Released", verify=None, claimed_by="agent-2")))
+
     def fresh(self, state, stage, verify):
         node = {"state": state, "issueFieldValues": {"nodes": [{"name": stage, "field": {"name": "Stage"}}, {"name": verify, "field": {"name": "Verify by"}}]}}
         with mock.patch.object(work, "gql", lambda query, variables=None: {"node": node}):
@@ -501,7 +514,7 @@ class CommandTest(unittest.TestCase):
             "label_id": lambda name: calls.append(("label", name)) or "L1",
             "gql": lambda query, variables=None: calls.append(("gql", variables)) or {"createIssue": {"issue": {"id": "I9", "number": 9, "url": "u9"}}},
             "read_text": lambda path: "x" * 50 if path == "long" else "short",
-            "mirror_status": lambda node, stage: None, "task_merges": lambda task, branch: list(searched),
+            "mirror_status": lambda node, stage, board=None: None, "task_merges": lambda task, branch: list(searched),
         }
         out = io.StringIO()
         with mock.patch.multiple(work, **patches), mock.patch("sys.stdout", out):
@@ -880,7 +893,24 @@ BOARD = {"title": "r work", "status": {"id": "SF", "options": [{"id": "O-" + nam
 
 
 class MirrorStatusTest(unittest.TestCase):
-    def mirror(self, stage, current, title="r work", refuse=False, field=BOARD["status"]):
+    def test_unreadable_projects_still_allow_issue_creation_but_do_not_create_a_board(self):
+        with mock.patch.object(work, "gql", side_effect=work.WorkError("denied")):
+            self.assertIsNone(work.board_id("r work"))
+            with self.assertRaises(work.WorkError):
+                work.matching_board("o", "r work")
+
+    def test_ambiguous_board_title_stops_before_writing(self):
+        nodes = [{"title": "r work", "id": key} for key in ["p1", "p2"]]
+        pages = [{"repositoryOwner": {"projectsV2": {"nodes": [node], "pageInfo": {"hasNextPage": True, "endCursor": "next"}}}}
+                 for node in nodes]
+        with mock.patch.object(work, "gql", side_effect=pages):
+            with self.assertRaises(work.WorkError):
+                work.board_id("r work")
+
+    def test_same_title_on_a_different_project_is_left_alone(self):
+        self.assertEqual(self.mirror("Released", "Merged", project="other")[0], [])
+
+    def mirror(self, stage, current, title="r work", refuse=False, field=BOARD["status"], project="P"):
         writes = []
         items = [{"id": "PI", "project": {"id": "P", "title": title}, "status": {"name": current} if current else None}]
 
@@ -898,7 +928,8 @@ class MirrorStatusTest(unittest.TestCase):
         work.BOARDS.clear()
         work.WARNED.clear()
         err = io.StringIO()
-        with mock.patch.object(work, "gql", fake), mock.patch("sys.stderr", err):
+        with mock.patch.object(work, "gql", fake), mock.patch("sys.stderr", err), \
+                mock.patch.object(work, "board_id", return_value=project if title == "r work" else None):
             work.mirror_status("N1", stage)
         return writes, err.getvalue()
 

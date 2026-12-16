@@ -23,7 +23,9 @@ def b64url_decode(part):
 class AppTokenTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.folder = tempfile.mkdtemp()
+        temp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(temp.cleanup)
+        cls.folder = temp.name
         cls.key_path = os.path.join(cls.folder, "key.pem")
         cls.pub_path = os.path.join(cls.folder, "pub.pem")
         subprocess.run(["openssl", "genrsa", "-out", cls.key_path, "2048"], check=True, capture_output=True)
