@@ -166,7 +166,17 @@ For [quiet personal workers](README.md#quiet-personal-workers), each collaborato
 their own T3 instance with their own login, provider profile and credential references. Run only one installation
 per account and repository. The claim field is advisory. Stop if it changes. Pause the old worker, preserve any
 unpublished work and have the claim holder release it before the recipient accepts and claims the task.
-Changing acceptance leaves the old claim in place. Supervise a handoff with an open PR on the existing branch.
+The claim holder can find the exact `claimed_by` value in `gh sheriff task status --mine --json` before
+the transfer. Use that value as `--by` when releasing, for example:
+
+```sh
+gh sheriff task release EXAMPLE --by t3-123-0123456789-42
+```
+
+Replace both arguments with the actual task ID and your own worker's name. Changing acceptance leaves
+the old claim in place. If acceptance already changed, the former holder can inspect the unfiltered
+`gh sheriff task status --json`. Supervise a handoff with an open PR on the existing branch. Avoid
+`--force` and never copy another person's credential references, machine configuration or provider account.
 
 With personal accounts and planning enabled, the accepted owner who also authored the PR can post a substantive
 reply ending with `<!-- sheriff-answer HASH -->` on a line of its own. The worker computes HASH from the target
