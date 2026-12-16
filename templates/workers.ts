@@ -47,7 +47,7 @@ const call = Effect.fn(function* (op, id, input) {
 })
 
 const task = workflow(name + "-task", {
-  version: 5, payload: Schema.Struct({ job: Schema.String }), resumeAfter: [],
+  version: 6, payload: Schema.Struct({ job: Schema.String }), resumeAfter: [],
   asks: { help: "Sheriff needs help" },
 }, Effect.fn(function* (payload) {
   const first = JSON.parse(payload.job)
@@ -61,6 +61,7 @@ const task = workflow(name + "-task", {
     const work = Effect.gen(function* () {
       if (!job.path) job = yield* call("prepare", id, { job })
       const state = yield* call("inspect", id, { job })
+      if (state.action === "update") return yield* call("update", id, { job, target: state.target })
       if (state.action === "merge") return yield* call("merge", id, { job })
       if (state.action !== "code") return state
       if (state.key === last && !failed) return { action: "help", reason: "Feedback still outstanding" }
@@ -100,6 +101,8 @@ const task = workflow(name + "-task", {
     })
     const action = yield* within(name + (first.smart ? "-smart" : "-normal"), { limit: first.smart ? 1 : 3 },
       within(name + "-coding", { limit: cfg.slots }, work))
+    if (action.job) job = action.job
+    if (action.ahead) job = { ...job, docsWaits: (job.docsWaits || 0) + 1 }
     if (action.action === "stop") return action.reason
     if (action.action === "help") {
       const answer = yield* ask("help" + id, { title: job.task + " · " + action.reason, kind: "help", choices: ["Stop", "Retry after fixing"] })
@@ -114,7 +117,7 @@ const task = workflow(name + "-task", {
 }))
 
 workflow(name, {
-  version: 5, payload: T3.Tick, triggers: [T3.every("5 minutes")], concurrency: 1,
+  version: 6, payload: T3.Tick, triggers: [T3.every("5 minutes")], concurrency: 1,
   asks: { access: "Sheriff access" },
 }, Effect.fn(function* () {
   const scan = yield* step.try("scan", { returns: Schema.String, retry: { times: 2, schedule: Schedule.exponential("15 seconds") } }, execute("scan", {}))
