@@ -488,7 +488,7 @@ cost, and exits with an error when the share of tokens without cache reads is ab
 | `gh sheriff task release <ID>` | Clear a task's claim. Flags: `--by`, `--force` (someone else's claim) |
 | `gh sheriff task status` | List open tasks by stage, ready and blocked tasks, and comments waiting for a reply (`--json` for agents) |
 | `gh sheriff task sync [--apply]` | Move each task's `Stage` from pull request and release facts, which CI runs (a dry run without `--apply`; `--task`, `--pages`) |
-| `gh sheriff task board-status [--apply]` | Set the board's built-in `Status` to each item's `Stage` where they differ (a dry run without `--apply`; `--project`) |
+| `gh sheriff task board-status [--apply]` | Mirror this repository’s issue stages. Preview by default. Use `--project` to select the board, `--enroll-since <UTC timestamp>` to add missing issues and repeat `--issue <number>` to limit the scan. |
 | `gh sheriff task reply <ID> --body-file F` | Reply to a person's comment on an issue |
 
 ## Configuration
@@ -517,6 +517,7 @@ All settings are optional repository variables.
 | `SHERIFF_ACK_AUTHORS` | none | Logins, besides bots, that count as agents when replying to comments and as trusted authors for planning |
 | `SHERIFF_UNLOCK_AUTHORS` | none | Logins, besides admins and maintainers, who may grant an extra review (`/sheriff review`) or plan (`/sheriff plan`) |
 | `SHERIFF_DECIDERS` | the issue's author | People asked when a plan needs a decision, and who may answer it besides admins and maintainers ([Planning](#planning)); also whom `task ask` asks without `--to` |
+| `SHERIFF_BOARD_APP` | empty | Optional alternate App slug for organization boards. Selects the `work-state` environment and its worker secrets. |
 | `SHERIFF_PROJECT` | `<repo> work` | Title of the work board; `install --project-name` sets it |
 | `SHERIFF_WORK_STATE_SINCE` | set when work state is turned on | Verified issues closed before this time (UTC) are not audited for evidence, so turning work state on never reopens old work. Without it, closed issues are not audited |
 | `SHERIFF_RUNS_ON` | `ubuntu-latest` | Runner label for the gate, reviews, plans and work state ([Runners and Actions minutes](#runners-and-actions-minutes)) |
@@ -589,10 +590,25 @@ back. `task verify` works only from Released, and `task set` can't set Verified.
 merge among recent pull requests and by searching for its ID; work that no pull request names at all (a setting changed
 by hand) records its evidence without a commit. The sync also runs when an issue is opened or retitled. Pull requests from forks are ignored.
 
-The board is `<repo> work` unless `SHERIFF_PROJECT` names another. Its built-in `Status` mirrors `Stage` only when a `gh` login with Projects access writes it (`task set`,
-`task verify`, `task board-status --apply`). CI's sync runs with the job token, which can't write Projects, so run
-`task board-status --apply` to catch up. The board's Auto-add has to be switched on in the browser, because GitHub has no API for it; `install` opens the
-page for you.
+The board is `<repo> work` unless `SHERIFF_PROJECT` names another. On organization repositories with work state on,
+Sheriff adds new issues even without a task ID or labels. Once an issue has a `Stage`, Sheriff copies it to the board’s
+built-in `Status`. Changing Status by hand lasts until the next sync. GitHub’s Auto-add workflow is optional.
+
+The state job writes issue fields with the repository token. A separate **Sync project board** job on the default
+branch gets an App token limited to issue read and organization Projects write. It checks opened or retitled issues
+and issues whose Stage changed after pull request activity. The half-hourly schedule and manual Sheriff dispatch
+reconcile the whole board, including closed issues. Enrollment covers issues created since `SHERIFF_WORK_STATE_SINCE`.
+Archived items and issues from other repositories are left alone. Missing Status options are reported in
+`no_status_option` and fail the board job so you can restore those options and rerun it.
+
+New organization Apps request Projects write access. For an older App, grant that permission and approve it on the
+installation, or set the repository variable `SHERIFF_BOARD_APP` to the slug of an installed App with those permissions.
+For that second option, restrict a `work-state` environment to the default branch and put `WORK_APP_ID` and
+`WORK_APP_KEY_B64` there. The job checks the App identity before changing the board. No AI credentials are needed.
+
+Run `gh sheriff task board-status --enroll-since "$(gh variable get SHERIFF_WORK_STATE_SINCE)"` to preview a full
+repair with your Projects login. Add `--apply` to write it. For personal repositories, enable GitHub’s Auto-add in
+the project’s workflow settings and run the command with your own login because Apps cannot write user-owned projects.
 
 Board views: Needs human, Blocked, Ready, In flight, Awaiting verification, All open by stage.
 
