@@ -949,16 +949,23 @@ def user_id():
 
 
 def own_tasks(view, person, shared):
+    seen = {}
+
     def eligible(item):
-        owner = accepted_by(item)
+        if item["number"] not in seen:
+            seen[item["number"]] = accepted_by(item)
+        owner = seen[item["number"]]
         item["owner_id"] = owner
         return (owner or (None if shared else item.get("author_id"))) == person
 
-    view["ready"] = [row for row in view["ready"] if eligible(row)]
+    for section in ("ready", "needs_you", "replies_waiting", "blocked", "no_stage"):
+        if section in view:
+            view[section] = [row for row in view[section] if eligible(row)]
     ready = {row["number"] for row in view["ready"]}
-    for stage in ("Candidate", "In progress"):
-        view["stages"][stage] = [row for row in view["stages"][stage]
-                                 if row["number"] in ready or (row["claimed_by"] and eligible(row))]
+    for stage, rows in view["stages"].items():
+        if stage in ("Candidate", "In progress"):
+            rows = [row for row in rows if row["number"] in ready or row["claimed_by"]]
+        view["stages"][stage] = [row for row in rows if eligible(row)]
     return view
 
 

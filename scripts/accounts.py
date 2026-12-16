@@ -213,12 +213,18 @@ def credential(binding, provider):
     # Use a dedicated, unlocked Vaultwarden service account on an isolated runner.
     # Sync before every read so a revoked item cannot be recovered from a stale cache.
     env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "BW_SESSION", "BITWARDENCLI_APPDATA_DIR")}
-    try:
-        for args in (["sync"], ["get", "item", ref]):
-            result = subprocess.run(["bw", *args], env=env, stdin=subprocess.DEVNULL, capture_output=True,
-                                    text=True, timeout=60, check=True)
-    except (OSError, subprocess.SubprocessError, UnicodeError):
-        raise Paused("personal credential unavailable from Vaultwarden") from None
+    # A runner's FIFO can expire while GitHub is still reporting job state.
+    # Retry only that timeout, with a new sync, before reserving any provider call.
+    for attempt in range(2):
+        try:
+            for args in (["sync"], ["get", "item", ref]):
+                result = subprocess.run(["bw", *args], env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                                        text=True, timeout=60, check=True)
+            break
+        except (OSError, subprocess.SubprocessError, UnicodeError) as exc:
+            if not attempt and isinstance(exc, subprocess.CalledProcessError) and exc.returncode == 124:
+                continue
+            raise Paused("personal credential unavailable from Vaultwarden during " + args[0]) from None
     try:
         item = json.loads(result.stdout)
         if item["id"] != ref or item.get("deletedDate"):

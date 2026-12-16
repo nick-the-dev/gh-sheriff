@@ -42,6 +42,19 @@ class Accounts(unittest.TestCase):
         policy.start()
         self.addCleanup(policy.stop)
 
+    def test_repeat_only_a_timed_out_credential_handoff(self):
+        expired = accounts.subprocess.CalledProcessError(124, ["bw"])
+        ok = mock.Mock(stdout=json.dumps({"id": REF, "login": {"password": "mock"}}))
+        with mock.patch.object(accounts.subprocess, "run", side_effect=[ok, expired, ok, ok]) as run:
+            self.assertEqual(accounts.credential({"payer": 11}, "claude"), "mock")
+            self.assertEqual([call.args[0][1] for call in run.call_args_list], ["sync", "get", "sync", "get"])
+        for code, count in [(124, 2), (1, 1)]:
+            failure = accounts.subprocess.CalledProcessError(code, ["bw"], stderr=b"private")
+            with mock.patch.object(accounts.subprocess, "run", side_effect=failure) as run, self.assertRaises(accounts.Paused) as exc:
+                accounts.credential({"payer": 11}, "claude")
+            self.assertNotIn("private", str(exc.exception))
+            self.assertEqual(run.call_count, count)
+
     def test_handoff_and_replan(self):
         self.assertEqual(accounts.resolve(task())["payer"], 11)
         owned = task(note(22, "/sheriff accept"))
