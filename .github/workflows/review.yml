@@ -19,6 +19,9 @@ on:
 permissions:
   contents: read
 
+env:
+  SHERIFF_PERSONAL: ${{ vars.SHERIFF_PERSONAL }}
+
 jobs:
   reserve:
     name: Reserve the Sheriff review round
@@ -41,6 +44,11 @@ jobs:
       counts: ${{ steps.reserve.outputs.counts }}
       attempt: ${{ steps.reserve.outputs.attempt }}
     steps:
+      - name: Require the current caller for individual accounts
+        if: vars.SHERIFF_PERSONAL && vars.SHERIFF_PERSONAL != 'off'
+        run: |
+          echo "Run gh sheriff update to install the individual account workflow."
+          exit 1
       - name: Count the round as the gate App before any model runs
         id: reserve
         uses: nick-the-dev/gh-sheriff/actions/reserve@v1 # zizmor: ignore[unpinned-uses] Sheriff's own action, released with this workflow under the same tag
@@ -84,8 +92,8 @@ jobs:
           first-pass: ${{ vars.SHERIFF_FIRST_PASS }}
           first-rounds: ${{ vars.SHERIFF_FIRST_PASS_ROUNDS || '3' }}
           final-rounds: ${{ vars.SHERIFF_REVIEW_ROUNDS || '3' }}
-          claude-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          opencode-key: ${{ secrets.OPENCODE_API_KEY }}
+          claude-token: ${{ (!vars.SHERIFF_PERSONAL || vars.SHERIFF_PERSONAL == 'off') && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
+          opencode-key: ${{ (!vars.SHERIFF_PERSONAL || vars.SHERIFF_PERSONAL == 'off') && secrets.OPENCODE_API_KEY || '' }}
 
   post:
     name: Post the Sheriff verdict

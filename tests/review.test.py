@@ -112,6 +112,15 @@ def said(login, body="/sheriff review", edited=False):
 
 
 class HistoryTests(unittest.TestCase):
+    def test_two_pass_verdict_charges_both_rounds(self):
+        run, _ = runner({CHEAP: "fine\nVERDICT: CLEAN", SMART: "ok\nVERDICT: CLEAN"})
+        record = review.review_run(7, HEAD, BASE, ".", "prompt", CHEAP, SMART, 3, 3, counts(), False, runner=run)
+        self.assertEqual(self.history([gate(review.comment(record))]), counts(first=1, final=1))
+
+    def test_only_a_standalone_command_unlocks_a_round(self):
+        for body in ("Example\n/sheriff review\nmore", "Example\n/sheriff review"):
+            self.assertEqual(self.history([], [said("boss", body)], roles={"boss": "maintain"})["unlocks"], 0)
+
     def history(self, reviews, comments=(), roles=None, listed=()):
         def fake(args):
             if args[:2] == ["api", "graphql"]:
@@ -302,6 +311,12 @@ class ReserveTests(unittest.TestCase):
         code, outs, gh, writes = self.reserve(reviews=edited, comments=[said("boss")])
         self.assertEqual((outs[-1]["skip"], writes, len(self.reservations(gh))), ("", [], 1))
         self.assertEqual(json.loads(outs[-1]["counts"]), {"first": 0, "final": 1, "unlocks": 1, "edited": False})
+
+    def test_an_unlock_before_a_later_edit_does_not_clear_it(self):
+        edited = [gate(marker("final"), "2026-11-22T00:01:00Z", "writer")]
+        _, outs, _, writes = self.reserve(reviews=edited, comments=[said("boss")])
+        self.assertEqual(outs[-1]["skip"], "decided")
+        self.assertIn("was edited", writes[0][-1])
 
     def test_a_round_is_reserved_on_the_head_before_any_model_runs(self):
         with mock.patch.dict(os.environ, {"GITHUB_RUN_ID": ""}):

@@ -440,6 +440,7 @@ class CommentTests(unittest.TestCase):
 
     def test_check_plan_requires_every_section_and_the_size_limit(self):
         self.assertEqual(plan.check_plan(self.RECORD["text"]), "")
+        self.assertIn("Decision needed", plan.check_plan(self.RECORD["text"].replace("None.", "")))
         self.assertEqual(plan.check_plan(self.RECORD["text"].replace("## Priority\nP2: normal", "## Priority\nHigh")),
                          "the Priority section must start with P0, P1, P2 or P3")
         self.assertEqual(plan.check_plan(self.RECORD["text"].replace("## Out of scope", "Out of scope")), "missing sections: Out of scope")
@@ -766,6 +767,10 @@ HOST = "https://private-user-images.githubusercontent.com/"
 
 
 class DecisionTests(unittest.TestCase):
+    def test_an_edited_reply_cannot_start_a_paid_plan(self):
+        reply = note("boss", "Use A", "2026-11-22T11:00:00Z", editor="other")
+        self.assertEqual(decide(task([asking(1), asked(1), reply]))["action"], "skip")
+
     def test_the_decision_is_read_from_its_section_and_none_means_no_decision(self):
         for text, expected in (("## Decision needed\nNone.\n## Problem\nx", ""), ("## Decision needed\n**None.**", ""), ("## Decision needed\n- none", ""),
                                ("## Decision needed\nNone: the issue settles it.\n## Problem\nx", ""), ("## Decision needed\n\n## Problem\nx", ""),

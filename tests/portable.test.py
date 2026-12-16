@@ -20,7 +20,7 @@ PRIVATE = {item.strip() for item in os.environ.get("SHERIFF_PRIVATE_HASHES", "")
 ALLOWED = re.compile(r"\b[0-9a-f]{40}\b|\b[0-9a-f]{64}\b")
 
 
-EVERYTHING = sorted(p for pattern in ("gh-sheriff", "*.md", "tests/*.py", "scripts/*.py", "actions/*/action.yml",
+EVERYTHING = sorted(p for pattern in ("gh-sheriff", "*.md", "tests/*.py", "tests/*.mjs", "scripts/*.py", "actions/*/action.yml",
                                         ".github/workflows/*.yml", "templates/*.yml", "prompts/*.md") for p in ROOT.glob(pattern))
 
 

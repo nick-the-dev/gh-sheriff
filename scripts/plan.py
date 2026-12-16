@@ -110,7 +110,7 @@ def output(**values):
     if path:
         with open(path, "a", encoding="utf-8") as handle:
             handle.write(lines)
-    print(json.dumps(values), flush=True)
+    print(json.dumps({key: value for key, value in values.items() if key != "request"}), flush=True)
 
 
 def bare(login):
@@ -307,6 +307,8 @@ def check_plan(text):
         return "missing sections: " + ", ".join(missing)
     if not priority_of(text):
         return "the Priority section must start with P0, P1, P2 or P3"
+    if not section_of(text, "Decision needed"):
+        return "the Decision needed section must contain a question or None."
     return "longer than " + str(PLAN_LIMIT) + " characters" if len(text) > PLAN_LIMIT else ""
 
 
@@ -369,7 +371,7 @@ def answer_of(comments, found, slug, role, deciders, since):
     for comment in reversed(comments):
         if comment["created"] <= after:
             return None
-        if (PLAN_COMMAND.match(comment["body"]) or REPLAN_COMMAND.match(comment["body"])
+        if (comment.get("edited") or PLAN_COMMAND.match(comment["body"]) or REPLAN_COMMAND.match(comment["body"])
                 or re.match(r"^\s*/sheriff (accept|sponsor|authorize)\b", comment["body"])):
             continue
         if not comment["bot"] and (comment["author"].lower() in deciders or role(comment["author"]) in MAINTAINER_ROLES):

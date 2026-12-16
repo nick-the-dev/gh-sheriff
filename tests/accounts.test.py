@@ -281,6 +281,17 @@ class Accounts(unittest.TestCase):
             accounts.credential(binding, "claude")
         self.assertEqual(call.call_count, 1)
 
+    def test_handoff_during_vault_read_stops_before_charging(self):
+        binding = accounts.resolve(task())
+        check = mock.Mock(side_effect=[binding, dict(binding, payer=22)])
+        with mock.patch.object(accounts, "credential", return_value="fixture"), \
+                mock.patch.object(accounts, "reserve_call") as reserve, mock.patch.object(plan.reviewers, "run") as call:
+            invoke = accounts.runner(plan.reviewers, binding, check, lambda: "plan-7-1")
+            with self.assertRaises(accounts.Paused):
+                invoke(("claude", "model"), "prompt", ".")
+            reserve.assert_not_called()
+            call.assert_not_called()
+
     def test_two_pass_review_rechecks_ownership_and_isolates_each_provider(self):
         binding = accounts.resolve(task(note(22, "/sheriff accept")))
         for handoff in [True, False]:
@@ -291,7 +302,7 @@ class Accounts(unittest.TestCase):
                 (pathlib.Path(folder) / "42").mkdir()
                 call.return_value = {"provider": "p", "model": "m", "text": "VERDICT: CLEAN", "usage": {}}
                 stages = iter(["first", "final"])
-                check = mock.Mock(side_effect=[binding, dict(binding, payer=11) if handoff else binding])
+                check = mock.Mock(side_effect=[binding, binding, dict(binding, payer=11) if handoff else binding, binding])
                 invoke = accounts.runner(plan.reviewers, binding, check, lambda: next(stages))
                 def both():
                     return review.review_run(9, HEAD, BASE, ".", "prompt", ("opencode", "a"), ("claude", "b"),
@@ -306,7 +317,7 @@ class Accounts(unittest.TestCase):
                 for args in call.call_args_list:
                     keys = set(args.kwargs["environ"]) - {"PATH", "HOME", "LANG", "RUNNER_TEMP"}
                     self.assertEqual(keys, {plan.reviewers.SECRETS[args.args[0][0]]})
-                self.assertEqual(check.call_count, 2)
+                self.assertEqual(check.call_count, 3 if handoff else 4)
 
     def test_duplicate_provider_call_blocked_even_after_timeout(self):
         binding = accounts.resolve(task())

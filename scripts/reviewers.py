@@ -4,6 +4,7 @@
 A provider spec is `provider:model`, for example `claude:claude-opus-5-5` or
 `opencode:opencode-go/deepseek-v4.1-flash`. A bare model name means the Claude provider.
 """
+import contextlib
 import json
 import os
 import pathlib
@@ -142,22 +143,23 @@ def run(spec, prompt, workdir, environ=None, turns=MAX_TURNS, web=()):
         raise ReviewerError("the sheriff environment needs the secret " + SECRETS[provider] + " for the " + provider + " reviewer")
     keep = {name: value for name, value in environ.items()
             if name in ("PATH", "HOME", "LANG", "TMPDIR", "RUNNER_TEMP", SECRETS[provider]) or name.startswith("npm_config_")}
-    if provider == "claude":
-        advisor = model == "claude-opus-5-5+fable"
-        if advisor:
-            model = "claude-opus-5-5"
-        command = claude_command(model, prompt, turns, web, advisor)
-        parse = claude_result
-    else:
-        home = pathlib.Path(tempfile.mkdtemp(prefix="sheriff-opencode-"))
-        config = home / "opencode.json"
-        config.write_text(json.dumps(opencode_config(turns)))
-        keep.update({"OPENCODE_CONFIG": str(config), "XDG_CONFIG_HOME": str(home / "config"),
-                     "XDG_DATA_HOME": str(home / "data"), "XDG_STATE_HOME": str(home / "state"),
-                     "XDG_CACHE_HOME": str(home / "cache"), "OPENCODE_DISABLE_AUTOUPDATE": "1"})
-        command = opencode_command(model, prompt)
-        parse = opencode_result
-    result = subprocess.run(command, cwd=workdir, env=keep, capture_output=True, text=True, check=False)
+    with contextlib.ExitStack() as stack:
+        if provider == "claude":
+            advisor = model == "claude-opus-5-5+fable"
+            if advisor:
+                model = "claude-opus-5-5"
+            command = claude_command(model, prompt, turns, web, advisor)
+            parse = claude_result
+        else:
+            home = pathlib.Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="sheriff-opencode-")))
+            config = home / "opencode.json"
+            config.write_text(json.dumps(opencode_config(turns)))
+            keep.update({"OPENCODE_CONFIG": str(config), "XDG_CONFIG_HOME": str(home / "config"),
+                         "XDG_DATA_HOME": str(home / "data"), "XDG_STATE_HOME": str(home / "state"),
+                         "XDG_CACHE_HOME": str(home / "cache"), "OPENCODE_DISABLE_AUTOUPDATE": "1"})
+            command = opencode_command(model, prompt)
+            parse = opencode_result
+        result = subprocess.run(command, cwd=workdir, env=keep, capture_output=True, text=True, check=False)
     if result.returncode:
         raise ReviewerError(f"{provider} process exited with status {result.returncode}")
     text, usage = parse(result.stdout)
