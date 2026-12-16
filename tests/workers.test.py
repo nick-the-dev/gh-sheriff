@@ -129,6 +129,23 @@ class Workspace(unittest.TestCase):
             with patch.object(w, "controls", return_value=(item, issue, None)), self.assertRaises(w.Error):
                 w.publish(settings, active, {}, {}, result["tree"])
 
+    def test_publication_waits_for_the_exact_head_and_closing_link(self):
+        ref = dict(repository=dict(owner=dict(login="o"), name="r"), number=4)
+        pr = dict(number=5, state="OPEN", headRefOid="new", author={"login": "alice"}, baseRefName="trunk",
+                  headRefName="ai/ABC", isCrossRepository=False, isDraft=False, title="Example (ABC)",
+                  closingIssuesReferences=[ref])
+        for stale in ([], [dict(pr, closingIssuesReferences=[])], [dict(pr, headRefOid="old")]):
+            with patch.object(gate, "gh_json", side_effect=[stale, [pr]]) as read, patch.object(w.time, "sleep"):
+                self.assertEqual(w.pull(cfg, job, expected="new"), pr)
+                self.assertEqual(read.call_count, 2)
+        with patch.object(gate, "gh_json", return_value=[dict(pr, headRefOid="other")]) as read, \
+                patch.object(w.time, "sleep"), self.assertRaises(w.Error):
+            w.pull(cfg, job, expected="new")
+        self.assertEqual(read.call_count, 4)
+        with patch.object(gate, "gh_json", return_value=[dict(pr, author={"login": "bob"})]) as read, self.assertRaises(w.Error):
+            w.pull(cfg, job, expected="new")
+        read.assert_called_once()
+
     def test_recover_after_push_and_pr_creation_without_duplicate_writes(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / ".worktrees" / "ABC"
