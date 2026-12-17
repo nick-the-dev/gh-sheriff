@@ -666,8 +666,14 @@ def test(cfg, job, files):
         require(all(f and not f.startswith(("/", ".", "-")) and ".." not in Path(f).parts and
                     not any(p.startswith(".env") for p in Path(f).parts) for f in files), "unexpected file path")
         git(path, "--literal-pathspecs", "add", "--", *files)
-    staged = git(path, "diff", "--cached", "--name-only").splitlines()
-    require(set(staged) == set(files) and not git(path, "diff", "--name-only")
+    staged = set(git(path, "diff", "--cached", "--no-renames", "--name-only").splitlines())
+    reported = set(files)
+    allowed = staged
+    if job.get("pr") and staged and reported > staged:
+        # A repair may report the whole PR. Only tolerate unchanged paths from its earlier commits.
+        prior = git(path, "diff", "--no-renames", "--diff-filter=AM", "--name-only", f"origin/{cfg['base']}...HEAD")
+        allowed = staged.union(prior.splitlines())
+    require(staged <= reported <= allowed and not git(path, "diff", "--name-only")
             and not git(path, "ls-files", "--others", "--exclude-standard"), "file list differs from edits")
     tree = git(path, "write-tree")
     result = subprocess.run(cfg["check"], cwd=path, env=clean_env(), capture_output=True, timeout=900)

@@ -7,6 +7,18 @@ release is made.
 
 ## [Unreleased]
 
+## [1.19.7] - 2026-12-17
+
+### Fixed
+
+- A repair can list files the same pull request already added or modified, even when the
+  current edit touches only some of them. The worker still requires every edit to be listed
+  and runs checks on the exact tree it publishes.
+
+### Upgrading
+
+- Reinstall the personal worker with the same options to refresh its local scripts.
+
 ## [1.19.6] - 2026-12-17
 
 ### Fixed
@@ -535,7 +547,8 @@ First versioned release. Sheriff is in beta: behaviour, settings and messages ca
   a person set is never changed.
 - Plans and reviews are written in plain language.
 
-[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.19.6...HEAD
+[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.19.7...HEAD
+[1.19.7]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.19.6...v1.19.7
 [1.19.6]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.19.5...v1.19.6
 [1.19.5]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.19.4...v1.19.5
 [1.19.4]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.19.3...v1.19.4
