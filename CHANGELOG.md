@@ -7,6 +7,18 @@ release is made.
 
 ## [Unreleased]
 
+## [1.19.6] - 2026-12-17
+
+### Fixed
+
+- When only required GitHub Actions checks fail on an outdated branch, a worker with automatic
+  updates enabled now brings the branch current before asking for a repair. This lets the worker
+  reproduce failures caused by changes on the base branch. All checks run again on the new commit.
+
+### Upgrading
+
+- Reinstall the personal worker with the same options to refresh its local scripts.
+
 ## [1.19.5] - 2026-12-17
 
 ### Fixed
@@ -523,7 +535,8 @@ First versioned release. Sheriff is in beta: behaviour, settings and messages ca
   a person set is never changed.
 - Plans and reviews are written in plain language.
 
-[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.19.5...HEAD
+[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.19.6...HEAD
+[1.19.6]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.19.5...v1.19.6
 [1.19.5]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.19.4...v1.19.5
 [1.19.4]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.19.3...v1.19.4
 [1.19.3]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.19.2...v1.19.3

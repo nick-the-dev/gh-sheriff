@@ -398,6 +398,8 @@ def feedback(cfg, job, pr):
     head = pr["headRefOid"]
     checks = work.api([f"repos/{cfg['repo']}/commits/{head}/check-runs?per_page=100"])
     require(checks["total_count"] <= 100, "too many checks")
+    required = set(cfg.get("ci", ["check"]))
+    failed_ci = 0
     failures, reviewed, passed = [], False, set()
     for c in checks["check_runs"]:
         if c["name"] == "Review" and c["app"]["slug"] == cfg["slug"]:
@@ -415,9 +417,11 @@ def feedback(cfg, job, pr):
             raise Error("check needs a human retry: " + c["name"])
         elif c["conclusion"] == "failure":
             failures.append(c["name"] + " " + str(c.get("html_url")))
+            if c["app"]["slug"] == "github-actions" and c["name"] in required:
+                failed_ci += 1
         elif c["app"]["slug"] == "github-actions" and c["conclusion"] == "success":
             passed.add(c["name"])
-    ci = set(cfg.get("ci", ["check"])) <= passed
+    ci = required <= passed
     statuses = gate.gh_pages(f"repos/{{owner}}/{{repo}}/commits/{head}/statuses")
     merge = next((s["state"] for s in statuses if s["context"] == gate.MERGE_CONTEXT and
                   plan.bare((s.get("creator") or {}).get("login")) == cfg["slug"]), None)
@@ -427,7 +431,7 @@ def feedback(cfg, job, pr):
                        dict(work.names(), number=number))["repository"]["pullRequest"]["reviewThreads"]
     unresolved = threads["pageInfo"]["hasNextPage"] or any(not t["isResolved"] for t in threads["nodes"])
     return dict(comments=comments, failures=failures, requested=gate.changes_requested(reviews),
-                unresolved=unresolved, gate=merge, reviewed=reviewed, ci=ci)
+                unresolved=unresolved, gate=merge, reviewed=reviewed, ci=ci, onlyCiFailed=0 < failed_ci == len(failures))
 
 
 def doc_path(name):
@@ -492,7 +496,10 @@ def inspect(cfg, job):
         if not answer:
             return {"action": "wait"}
     evidence = feedback(cfg, job, pr) if pr else {}
-    if pr and not answer and not evidence["comments"] and not evidence["failures"]:
+    # PR checks can fail on the merge with a newer base while the worker still tests the old one.
+    update_first = (pr and pr["mergeStateStatus"] == "BEHIND" and cfg.get("autoUpdate")
+                    and job.get("autoUpdate") and evidence.get("onlyCiFailed"))
+    if pr and not answer and not evidence["comments"] and (not evidence["failures"] or update_first):
         if pr["mergeStateStatus"] == "BEHIND":
             if not (cfg.get("autoUpdate") and job.get("autoUpdate")):
                 return dict(action="help", reason="Branch needs a supervised update from the base branch")
