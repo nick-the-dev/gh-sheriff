@@ -295,6 +295,10 @@ question is left. Replies count against the plan budget like a replan. The revie
 plan whose question is still open, and your agents should skip labelled issues ([Picking work](#picking-work)). Workflow files from before 1.1.0 do
 not start on replies; run `gh sheriff update`, or comment `/sheriff replan <your answer>`.
 
+**Prerequisites.** At planning time Sheriff checks the first ten direct GitHub blockers. For issues in the same
+repository it shows the planner the number, state, title and first 600 characters of the description. It flags
+omissions. The plan and tests should account for changes that have yet to land on the default branch.
+
 **Pictures.** Images attached to the issue or to a trusted comment (GitHub attachments only, at most 10, 5 MB each,
 PNG, JPEG, GIF or WebP) are downloaded for the planner, which looks at them; the plan says when one could not be read.
 

@@ -75,8 +75,9 @@ COMMENTS_SHOWN = 50
 SHA = re.compile(r"[0-9a-f]{40}")
 MODEL_NAME = re.compile(r"[A-Za-z0-9._:/-]{1,80}")
 REQUESTER = re.compile(r"(?:[A-Za-z0-9-]{1,39}(?:\[bot\])?)?")
-ISSUE_QUERY = """query($owner:String!,$name:String!,$number:Int!,$cursor:String){repository(owner:$owner,name:$name){issue(number:$number){
+ISSUE_QUERY = """query($owner:String!,$name:String!,$number:Int!,$cursor:String,$planning:Boolean!){repository(owner:$owner,name:$name){issue(number:$number){
   number title body state author{login __typename ... on User{databaseId}} issueType{name} labels(first:20){nodes{name}}
+  blockedBy(first:10) @include(if:$planning){totalCount nodes{repository{nameWithOwner} number state title body}}
   comments(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{databaseId body createdAt lastEditedAt author{login __typename ... on User{databaseId}} editor{login}}}}}}"""
 _SPEC = importlib.util.spec_from_file_location("sheriff_reviewers", pathlib.Path(__file__).with_name("reviewers.py"))
 reviewers = importlib.util.module_from_spec(_SPEC)
@@ -139,11 +140,12 @@ def login_of(actor):
     return login + "[bot]" if login and (actor or {}).get("__typename") == "Bot" else login
 
 
-def read_issue(number, fetch):
+def read_issue(number, fetch, *, planning=False):
     owner, name = os.environ["GH_REPO"].split("/", 1)
     issue, comments, cursor = None, [], None
     while True:
         args = ["api", "graphql", "-f", "query=" + ISSUE_QUERY, "-f", "owner=" + owner, "-f", "name=" + name, "-F", "number=" + str(number)]
+        args += ["-F", "planning=true" if planning and issue is None else "planning=false"]
         data = fetch(args + (["-f", "cursor=" + cursor] if cursor else []))
         if not isinstance(data, dict):
             raise PlanError("issue response is not an object")
@@ -165,6 +167,15 @@ def read_issue(number, fetch):
             issue = {"number": raw.get("number"), "title": raw.get("title") or "", "body": raw.get("body") or "",
                      "open": raw.get("state") == "OPEN", "author_id": author.get("databaseId"), "author": login_of(author), "author_bot": author.get("__typename") == "Bot",
                      "decision": kind == "decision" or "decision" in labels, "labels": labels}
+            blockers = raw.get("blockedBy")
+            if blockers and blockers["totalCount"]:
+                issue["blocked_by"] = [
+                    {"number": b["number"], "state": b["state"], "title": b["title"][:TITLE_LIMIT],
+                     "excerpt": (b["body"] or "")[:600]}
+                    for b in blockers["nodes"]
+                    if b and b["repository"]["nameWithOwner"].lower() == os.environ["GH_REPO"].lower()
+                ]
+                issue["blockers_omitted"] = len(issue["blocked_by"]) < blockers["totalCount"]
         if not (page.get("pageInfo") or {}).get("hasNextPage"):
             return dict(issue, comments=comments)
         cursor = page["pageInfo"]["endCursor"]
@@ -623,7 +634,7 @@ def prepare(args):
     def skip(why):
         write_json(out / "plan.json", {"issue": args.issue, "version": version, "ok": False, "failure": why})
         return output(skip=why, base="")
-    issue = read_issue(args.issue, gh_json)
+    issue = read_issue(args.issue, gh_json, planning=True)
     if issue is None:
         return skip("issue not found")
     why = plannable(issue)
@@ -644,6 +655,8 @@ def prepare(args):
         images, unread = [], -1
     data = {"number": issue["number"], "title": issue["title"][:TITLE_LIMIT], "body": issue["body"][:BODY_LIMIT],
             "author": issue["author"], "comments": shown, "images": images}
+    if "blocked_by" in issue:
+        data.update(blocked_by=issue["blocked_by"], blockers_omitted=issue["blockers_omitted"])
     if unread:
         data["images_note"] = "the attached images could not be read" if unread < 0 else str(unread) + " attached image(s) could not be read"
     write_json(out / "issue.json", data)
