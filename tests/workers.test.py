@@ -175,6 +175,33 @@ class Replies(unittest.TestCase):
                     self.assertEqual(gate.personal_author(1, view), expected)
             self.assertIsNone(gate.personal_author(1, dict(view, closingIssuesReferences=[ref, ref])))
 
+    def test_shared_writer_needs_accepted_maintainer_authorization_for_this_head(self):
+        sha = "a" * 40
+        ref = dict(repository=dict(owner=dict(login="o"), name="r"), number=4)
+        view = dict(headRefOid=sha, closingIssuesReferences=[ref])
+        consent = dict(accept, id=3, body="/sheriff authorize 1 " + sha)
+
+        def responder(*notes, head=sha, role="maintain", user=11):
+            task = dict(issue, comments=[plan, accept, *notes])
+            pr = dict(user=dict(type="User", id=22), head=dict(sha=head))
+            access = dict(user=dict(id=user), role_name=role)
+            with patch.dict(os.environ, {"GH_REPO": "o/r"}), patch.object(gate.planner, "read_issue", return_value=task), \
+                    patch.object(gate, "gh_json", side_effect=[pr, access]) as api:
+                owner = gate.personal_author(1, view)
+                if owner:
+                    api.assert_called_with(["api", "repos/{owner}/{repo}/collaborators/alice/permission"])
+                return owner
+
+        for role in ("maintain", "admin"):
+            self.assertEqual(responder(consent, role=role), 11)
+        for invalid in [dict(consent, edited=True), dict(consent, user_id=22), dict(consent, id=1),
+                        dict(consent, body="/sheriff authorize 2 " + sha), dict(consent, body="/sheriff authorize 1 " + "b" * 40)]:
+            self.assertIsNone(responder(invalid))
+        self.assertIsNone(responder(consent, head="b" * 40))
+        self.assertIsNone(responder(consent, role="write"))
+        self.assertIsNone(responder(consent, user=22))
+        self.assertIsNone(responder(consent, dict(accept, id=4, author="sam", user_id=33)))
+
 
 class AutoMerge(unittest.TestCase):
     def setUp(self):

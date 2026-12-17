@@ -23,6 +23,13 @@ def comment(author, body, at, kind="User"):
 
 
 class AcknowledgementTests(unittest.TestCase):
+    def test_waiting_for_review_cannot_hide_a_blocking_comment(self):
+        wait = "needs a Sheriff review against plan v2 on #12"
+        report = comment("writer", "I tested recovery.", "2026-11-21T10:00:00Z")
+        self.assertEqual(status.merge_status(7, [report], [], NOBODY, "", plan_failure=wait),
+                         ("failure", "unacknowledged comment from writer"))
+        self.assertEqual(status.merge_status(7, [], [], NOBODY, "", plan_failure=wait), ("pending", wait))
+
     def test_a_persons_comment_blocks_until_a_bot_acknowledges_it(self):
         owner = comment("owner", "Why is this here?", "2026-11-21T10:00:00Z")
         ack = comment("agent[bot]", ACK, "2026-11-21T11:00:00Z", kind="Bot")

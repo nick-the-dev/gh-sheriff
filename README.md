@@ -703,6 +703,8 @@ use your default branch for `--ref`):
 
 A comment from a person blocks `Merge gate` until an agent replies: a bot or a login in `SHERIFF_ACK_AUTHORS`, with
 `<!-- sheriff-ack -->` as the reply's last line.
+With personal accounts and planning enabled, eligible owners can instead [answer one comment revision](COLLABORATION.md#how-ownership-changes).
+When the gate fails while a review is still running, its description identifies the blocking condition first.
 
 ## Runners and Actions minutes
 
