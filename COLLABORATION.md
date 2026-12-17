@@ -202,6 +202,9 @@ The unfiltered commands retain the original shared queue.
 
 Sheriff reserves a round as its GitHub App and runs the model in the separate read-only job. Before each
 paid pass, it checks that the current payer and task still match the reservation. A mismatch stops the job.
+If the author enabled automatic planning and accepts their own task while that plan starts, Sheriff
+records the acceptance and continues with the same account and model. This exception applies only to
+the first acceptance without an intervening handoff or sponsorship. Review reservations stay unchanged.
 A duplicate invocation cannot reuse a receipt to spend again.
 
 The worker checks consent again before each model call and supplies only the selected provider credential to

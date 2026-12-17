@@ -445,7 +445,10 @@ class CommentTests(unittest.TestCase):
                          "the Priority section must start with P0, P1, P2 or P3")
         self.assertEqual(plan.check_plan(self.RECORD["text"].replace("## Out of scope", "Out of scope")), "missing sections: Out of scope")
         self.assertEqual(plan.check_plan(self.RECORD["text"].replace("## Tests", "### tests")), "")
-        self.assertEqual(plan.check_plan(self.RECORD["text"] + "x" * 20_000), "longer than 20000 characters")
+        large = dict(self.RECORD, text=self.RECORD["text"].ljust(30_000, "x"))
+        self.assertEqual(plan.record_problem(large, large["issue"], large["version"]), "")
+        self.assertIn(large["text"], plan.plan_comment(large))
+        self.assertEqual(plan.check_plan(large["text"] + "x"), "longer than 30000 characters")
 
     def test_the_plan_comment_carries_the_marker_first_and_the_usage_last(self):
         body = plan.plan_comment(self.RECORD)
