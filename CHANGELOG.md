@@ -7,6 +7,15 @@ release is made.
 
 ## [Unreleased]
 
+## [1.19.4] - 2026-12-17
+
+### Fixed
+
+- Overlapping automatic and manual review requests for the same commit, merge base, plan
+  and owner acceptance now share one active review. A duplicate could cancel the first
+  job and consume a round before the model started. Existing round limits still apply
+  to interrupted reviews.
+
 ## [1.19.3] - 2026-12-17
 
 ### Fixed
@@ -507,7 +516,8 @@ First versioned release. Sheriff is in beta: behaviour, settings and messages ca
   a person set is never changed.
 - Plans and reviews are written in plain language.
 
-[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.19.3...HEAD
+[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.19.4...HEAD
+[1.19.4]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.19.3...v1.19.4
 [1.19.3]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.19.2...v1.19.3
 [1.19.2]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.19.1...v1.19.2
 [1.19.1]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.19.0...v1.19.1

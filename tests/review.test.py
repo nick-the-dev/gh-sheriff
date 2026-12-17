@@ -235,7 +235,7 @@ def recorder():
 
 
 class ReserveTests(unittest.TestCase):
-    def reserve(self, view=None, checks=(), reviews=(), comments=(), login="gate[bot]", extra=(), issue=None):
+    def reserve(self, view=None, checks=(), reviews=(), comments=(), login="gate[bot]", extra=(), issue=None, workflow=None):
         view = dict({"state": "OPEN", "isDraft": False, "baseRefName": "main", "headRefOid": HEAD}, **(view or {}))
         gh, outs = [], []
         run, writes = recorder()
@@ -255,6 +255,11 @@ class ReserveTests(unittest.TestCase):
                 return {"merge_base_commit": {"sha": BASE}}
             if "/check-runs" in args[1]:
                 return {"check_runs": list(checks)}
+            if "/actions/runs/" in args[1]:
+                self.assertEqual(args[1], "repos/{owner}/{repo}/actions/runs/99")
+                if isinstance(workflow, Exception):
+                    raise workflow
+                return workflow
             if "/permission" in args[-1]:
                 return {"role_name": "maintain" if "/boss/" in args[-1] else "write"}
             if args[-1].endswith("/comments"):
@@ -358,6 +363,61 @@ class ReserveTests(unittest.TestCase):
                 code, outs, gh, writes = self.reserve(reviews=reviews, extra=extra)
                 body = next(arg for arg in self.reservations(gh)[0] if arg.startswith("body="))
                 self.assertTrue(body.endswith(" plan=final -->"))
+
+    def reservation(self, **kwargs):
+        with mock.patch.dict(os.environ, {"GITHUB_RUN_ID": "99", "GITHUB_RUN_ATTEMPT": "1"}):
+            post, = self.reservations(self.reserve(**kwargs)[2])
+            return gate(post[-1].removeprefix("body="))
+
+    def test_duplicate_trigger_cannot_cancel_the_last_cheap_round_or_advance_to_final(self):
+        reviews = [gate(marker("first"))] * 2
+        reviews.append(self.reservation(reviews=reviews, extra=("--plan", "on"), **WITH_PLAN))
+        for status in ("queued", "pending", "waiting", "in_progress"):
+            with self.subTest(status=status):
+                code, outs, gh, writes = self.reserve(reviews=reviews, workflow={"status": status, "run_attempt": 1},
+                                                     extra=("--plan", "on"), **WITH_PLAN)
+                self.assertEqual((code, outs[-1]["skip"], outs[-1]["review_id"]), (0, "review already in progress", ""))
+                self.assertEqual((self.reservations(gh), writes), ([], []))
+
+    def test_an_interrupted_attempt_still_counts_but_allows_the_next_round(self):
+        held = self.reservation()
+        for run in (review.ReviewError("gh: Not Found (HTTP 404)"),
+                    {"status": "completed", "conclusion": "cancelled", "run_attempt": 1},
+                    {"status": "in_progress", "run_attempt": 2}):
+            code, outs, gh, writes = self.reserve(reviews=[held], workflow=run)
+            self.assertEqual((code, outs[-1]["skip"], len(self.reservations(gh))), (0, "", 1))
+            self.assertEqual(json.loads(outs[-1]["counts"])["first"], 1)
+
+    def test_other_heads_bases_plans_and_authors_do_not_hold_this_round(self):
+        opts = dict(extra=("--plan", "on"), **WITH_PLAN)
+        held = self.reservation(**opts)
+        for other in (dict(held, body=held["body"].replace(HEAD, "d" * 40)),
+                      dict(held, body=held["body"].replace(BASE, "d" * 40)),
+                      dict(held, author={"login": "someone-else"}),
+                      self.reservation(extra=("--plan", "on"), view=closing_view(), issue=issue_with_plan(1, ids=300))):
+            code, outs, gh, writes = self.reserve(reviews=[other], **opts)
+            self.assertEqual((code, outs[-1]["skip"], len(self.reservations(gh))), (0, "", 1))
+            self.assertFalse(any("/actions/runs/" in args[1] for args in gh))
+
+    def test_workflow_lookup_failure_does_not_displace_a_live_reviewer(self):
+        held = self.reservation()
+        code, outs, gh, writes = self.reserve(reviews=[held], workflow=review.ReviewError("HTTP 503"))
+        self.assertEqual((code, self.reservations(gh), writes), (1, [], []))
+        edited = dict(held, lastEditedAt="2026-11-22T00:01:00Z", editor={"login": "writer"})
+        self.assertEqual(self.reserve(reviews=[edited])[1][-1]["skip"], "decided")
+
+    def test_personal_review_only_holds_the_same_acceptance(self):
+        binding = {"payer": 7, "acceptance": 199}
+        with mock.patch.object(review.accounts, "enabled", return_value=True), \
+                mock.patch.object(review, "review_account", return_value=(binding, {"comments": []})):
+            held = self.reservation()
+            self.assertIn("acceptance=199", held["body"])
+            active = {"status": "in_progress", "run_attempt": 1}
+            self.assertEqual(self.reserve(reviews=[held], workflow=active)[1][-1]["skip"], "review already in progress")
+            binding.update(payer=8, acceptance=200)
+            code, outs, gh, writes = self.reserve(reviews=[held], workflow=active)
+            self.assertEqual((code, outs[-1]["skip"], len(self.reservations(gh))), (0, "", 1))
+            self.assertEqual(json.loads(outs[-1]["counts"])["account"], binding)
 
     def test_without_the_apps_login_nothing_is_reserved(self):
         code, outs, gh, writes = self.reserve(login="")
