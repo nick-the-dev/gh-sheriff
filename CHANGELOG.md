@@ -7,6 +7,13 @@ release is made.
 
 ## [Unreleased]
 
+## [1.19.5] - 2026-12-17
+
+### Fixed
+
+- The planner now sees short summaries of direct prerequisites in the same repository.
+  Previously it could write a test that required the very behaviour a prerequisite was about to remove.
+
 ## [1.19.4] - 2026-12-17
 
 ### Fixed
@@ -516,7 +523,8 @@ First versioned release. Sheriff is in beta: behaviour, settings and messages ca
   a person set is never changed.
 - Plans and reviews are written in plain language.
 
-[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.19.4...HEAD
+[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.19.5...HEAD
+[1.19.5]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.19.4...v1.19.5
 [1.19.4]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.19.3...v1.19.4
 [1.19.3]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.19.2...v1.19.3
 [1.19.2]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.19.1...v1.19.2
