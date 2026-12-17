@@ -7,6 +7,23 @@ release is made.
 
 ## [Unreleased]
 
+## [1.19.0] - 2026-12-17
+
+### Added
+
+- The stage sync recognizes the GitHub pull request that closed a completed issue, including
+  tasks with a missing ID or Stage. The release checks still apply.
+- A completed manual task without a pull request can take production evidence by issue number.
+  The status command and T3 verifier flag recent early closures for follow-up.
+- New boards include an unfiltered All issues view. Pending work stays visible until verified,
+  and questions for people appear in Needs human and leave Ready.
+
+### Upgrading
+
+- Upgrade the CLI and repeat `gh sheriff workers install-verifier` with the original login
+  to refresh an existing verifier. The shared stage action updates via `@v1`. Existing project
+  filters are preserved. See the README for updated filters and the manual verification steps.
+
 ## [1.18.0] - 2026-12-17
 
 ### Added
@@ -464,7 +481,8 @@ First versioned release. Sheriff is in beta: behaviour, settings and messages ca
   a person set is never changed.
 - Plans and reviews are written in plain language.
 
-[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.18.0...HEAD
+[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.19.0...HEAD
+[1.19.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.18.0...v1.19.0
 [1.18.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.17.0...v1.18.0
 [1.17.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.16.1...v1.17.0
 [1.16.1]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.16.0...v1.16.1

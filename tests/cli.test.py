@@ -277,16 +277,20 @@ class ProjectInstallTests(unittest.TestCase):
         self.assertNotIn("createProjectV2(", markers)
         self.assertEqual(markers.count("linkProjectV2ToRepository"), 1)
         self.assertEqual([v["input"]["issueFieldId"] for m, v in calls if m == "createProjectV2IssueField"], ["IF-Verify by", "IF-Next action", "IF-Claimed by"])
-        self.assertEqual([body["name"] for _, body in posted], ["All open by stage", "Needs human", "Blocked", "In flight", "Awaiting verification"])
+        self.assertEqual([body["name"] for _, body in posted], ["All open by stage", "All issues", "Needs human", "Blocked", "In flight", "Awaiting verification"])
         self.assertTrue(all(args[3] == "users/me/projectsV2/3/views" for args, _ in posted))
         bodies = {body["name"]: body for _, body in posted}
         self.assertEqual((bodies["In flight"]["layout"], bodies["In flight"]["vertical_group_by"]), ("board", [2]))
         board = bodies["All open by stage"]
         self.assertEqual((board["layout"], board["vertical_group_by"]), ("board", [2]))
         self.assertNotIn("group_by", board)
-        self.assertEqual(board["filter"], "(is:open OR stage:Released,Merged) -label:decision")
-        self.assertEqual(bodies["Awaiting verification"]["filter"], "stage:Released")
-        self.assertEqual((bodies["Needs human"]["filter"], bodies["Blocked"]["filter"]), ("is:open label:decision", "is:open is:blocked -label:decision"))
+        self.assertEqual(board["filter"], "(is:open OR (reason:completed -stage:Verified,Parked)) -label:decision")
+        self.assertEqual(bodies["All issues"]["filter"], "")
+        self.assertEqual(bodies["All issues"]["vertical_group_by"], [2])
+        self.assertEqual(bodies["Awaiting verification"]["filter"],
+                         "((is:open stage:Released) OR (reason:completed -stage:Verified,Parked,Merged)) -label:decision")
+        self.assertEqual(bodies["Needs human"]["filter"], 'is:open label:decision,"sheriff:needs-decision","sheriff:needs-person"')
+        self.assertEqual(bodies["Blocked"]["filter"], "is:open is:blocked -label:decision")
         self.assertEqual(bodies["Needs human"]["visible_fields"][:2], [1, 2])
 
     def test_a_missing_project_is_created_for_the_owner_and_the_repository(self):
@@ -295,11 +299,13 @@ class ProjectInstallTests(unittest.TestCase):
         self.assertEqual(created["input"], {"ownerId": "O1", "title": "r work", "repositoryId": "R1"})
         self.assertNotIn("linkProjectV2ToRepository", [m for m, _ in calls])
         self.assertTrue(all(args[3] == "orgs/o/projectsV2/9/views" for args, _ in posted))
-        self.assertEqual(posted[0][1]["filter"], "(is:open OR stage:Released,Merged) -type:Decision")
-        self.assertEqual(posted[1][1]["filter"], "is:open type:Decision")
+        filters = {body["name"]: body["filter"] for _, body in posted}
+        self.assertEqual(filters["All open by stage"], "(is:open OR (reason:completed -stage:Verified,Parked)) -type:Decision")
+        self.assertEqual(filters["Needs human"], 'is:open (type:Decision OR label:decision,"sheriff:needs-decision","sheriff:needs-person")')
+        self.assertEqual(filters["Ready"], 'is:open stage:Candidate -is:blocked -label:decision,"sheriff:needs-decision","sheriff:needs-person" -type:Decision')
         self.assertEqual(calls.count(("node(id", {"id": "P2"})), 2)
 
-    def test_only_the_untouched_starter_is_removed_after_all_six_views_are_confirmed(self):
+    def test_only_the_untouched_starter_is_removed_after_all_views_are_confirmed(self):
         starter = dict(id="starter", number=1, name="View 1", layout="TABLE_LAYOUT", filter=None,
                        createdAt="now", updatedAt="now", groupByFields={"totalCount": 0},
                        verticalGroupByFields={"totalCount": 0}, sortByFields={"totalCount": 0})

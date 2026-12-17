@@ -215,9 +215,12 @@ def live_checks(cfg):
     rows = {i["number"]: i for state in ("OPEN", "CLOSED") for i in work.issues(state, stage="Released")
             if i["stage"] == "Released" and not i["decision"] and (i["open"] or i["reason"] == "COMPLETED")
             and i["verify"] == "Live check"}
-    results = []
+    results = [dict(number=i["number"], merge=None, result="manual")
+               for i in work.pending_checks() if i["number"] not in rows]
     for number, item in rows.items():
-        merge = work.latest_merge(item, work.task_merges(item["id"], cfg["base"]))
+        merges = work.task_merges(item["id"], cfg["base"])
+        native = work.closing_merge(item, cfg["base"])
+        merge = work.latest_merge(item, merges + ([native] if native else []))
         sha = (merge or {}).get("commit")
         status = dict(number=number, merge=sha, result="manual")
         results.append(status)

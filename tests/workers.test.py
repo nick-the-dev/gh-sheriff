@@ -38,6 +38,7 @@ class LiveChecks(unittest.TestCase):
         self.rows = [self.released]
         self.merge = dict(state="MERGED", commit=self.sha, merged_at="2026-01-02", number=8)
         for changes in (patch.object(w, "HERE", home),
+                        patch.object(w.work, "pending_checks", return_value=[]),
                         patch.object(w.work, "issues", side_effect=lambda state, stage: [] if state == "OPEN" else self.rows),
                         patch.object(w.work, "task_merges", return_value=[self.merge]),
                         patch.object(w.work, "lookup", return_value=self.released),
@@ -50,6 +51,18 @@ class LiveChecks(unittest.TestCase):
             dict(stage="Verified"), dict(verify="Awaits event"), dict(verify="Release only"), dict(decision=True),
             dict(reason="NOT_PLANNED")], 5))
         self.assertEqual(w.live_checks(cfg), [dict(number=4, merge=self.sha, result="manual")])
+
+    def test_closed_early_is_reported_but_never_automatically_verified(self):
+        self.rows = []
+        with patch.object(w.work, "pending_checks", return_value=[dict(self.released, stage="Candidate")]), \
+                patch.object(w.work, "verify_release") as verify:
+            self.assertEqual(w.live_checks(cfg), [dict(number=4, merge=None, result="manual")])
+            verify.assert_not_called()
+
+    def test_missing_task_id_still_uses_the_native_merge_for_a_pinned_check(self):
+        self.rows = [dict(self.released, id=None)]
+        with patch.object(w.work, "task_merges", return_value=[]), patch.object(w.work, "closing_merge", return_value=self.merge):
+            self.assertEqual(w.live_checks(cfg), [dict(number=4, merge=self.sha, result="manual")])
 
     def test_hook_is_pinned_and_gets_no_token(self):
         self.check.write_text('#!/bin/sh\n[ -z "$GH_TOKEN$BW_SESSION" ] || exit 1\necho "Production exercised the live controls and returned the expected result"\n')

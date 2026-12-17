@@ -642,7 +642,7 @@ cost, and exits with an error when the share of tokens without cache reads is ab
 | `gh sheriff task new "<title>"` | Create a task issue at Stage Candidate and add it to the board. Flags: `--id`, `--type`, `--verify` (default Live check), `--body-file`, `--project`, `--blocked-by <ID>` and `--blocks <ID>` (repeatable) |
 | `gh sheriff task show <ID>` | Print one task as JSON, with the same fields as `status --json` |
 | `gh sheriff task set <ID>` | Set fields Sheriff can't infer: `--stage Parked`, `--next "..."`, `--verify` |
-| `gh sheriff task verify <ID> --evidence-file F` | Record what was checked in production; sets Verified and closes the issue. Work without a pull request can be verified once its Stage is Released |
+| `gh sheriff task verify <ID> --evidence-file F` | Record production evidence for a release or a completed manual check with no pull request. Accepts an issue number even without a task ID |
 | `gh sheriff task ask <ID> --question "..."` | Ask a person: labels the issue `sheriff:needs-person`, @mentions and assigns them; the task leaves `ready` until `--clear`. Flags: `--to <login>` (repeatable; default `SHERIFF_DECIDERS`), `--clear` |
 | `gh sheriff task drop <ID> --reason "..."` | Close a task as not planned with the reason as a comment, and release its claim |
 | `gh sheriff task claim <ID>` | Record who works on a task before the work starts; exits 1 if someone else holds it. Flags: `--by` (default `SHERIFF_AGENT`, else your gh login) |
@@ -720,7 +720,10 @@ request branch cannot read them on any runner.
 ## Tracking work with Issues and Projects
 
 Each task is an issue whose title starts with an ID, like `LOGIN-FIX: fix the login page`. A pull request belongs to the
-task when its title ends with `(LOGIN-FIX)` or its branch is named like `ai/LOGIN-FIX`.
+task when its title ends with `(LOGIN-FIX)` or its branch is named like `ai/LOGIN-FIX`. For completed
+issues, Sheriff also reads the pull request that actually closed the issue on GitHub. A merge from
+the same repository into its default branch can recover a missing task ID or Stage. The release
+checks still apply, and a missing verification method defaults to **Live check**.
 
 Sheriff stores the task state in four issue fields, which also appear as board columns:
 
@@ -746,10 +749,21 @@ Stages only move forward, with three exceptions: a Parked task moves to In progr
 don't advance it), abandoned work returns to Candidate (above), and Verified without recorded evidence moves back on the
 next sync, which reopens a closed issue. That audit covers open issues and issues closed after
 `SHERIFF_WORK_STATE_SINCE`, which `install` or `update --work-state on` sets when it turns work state on, so history from before Sheriff tracked the
-work is left alone; `gh sheriff doctor` and `gh sheriff task sync` (a dry run) say how many tasks the next sync would set
-back. `task verify` works only from Released, and `task set` can't set Verified. `task verify` looks for the task's
-merge among recent pull requests and by searching for its ID; work that no pull request names at all (a setting changed
-by hand) records its evidence without a commit. The sync also runs when an issue is opened or retitled. Pull requests from forks are ignored.
+work is left alone. `gh sheriff doctor` and `gh sheriff task sync` (a dry run) show pending corrections.
+The sync also runs when an issue is opened or retitled. Pull requests from forks are ignored.
+
+**Finishing a manual check.** For work performed directly in production, such as testing an integration,
+close the issue as completed and record the URL, expected result and observations with
+`gh sheriff task verify 42 --evidence-file evidence.txt`. A completed issue without a pull request can
+take evidence from Candidate, In progress or an empty Stage. Sheriff records the evidence without a
+commit. Work with a pull request must reach Released first. `task set` cannot set Verified.
+
+**Finding missed checks.** `gh sheriff task status --json` lists recent early closures in `pending_checks`
+outside the coding queue. The list covers the last 200 updated closed issues within the work-state
+audit period. For older issues use the board and increase `gh sheriff task sync --pages N` if needed.
+To inspect a particular closing merge, run `gh sheriff task sync --task 42` and review the result before
+adding `--apply`. Use the issue number when the title has no task ID. A closed issue alone never proves
+that a live check succeeded.
 
 The board is `<repo> work` unless `SHERIFF_PROJECT` names another. On organization repositories with work state on,
 Sheriff adds new issues even without a task ID or labels. Once an issue has a `Stage`, Sheriff copies it to the board’s
@@ -775,23 +789,23 @@ Run `gh sheriff task board-status --enroll-since "$(gh variable get SHERIFF_WORK
 repair with your Projects login. Add `--apply` to write it. For personal repositories, enable GitHub’s Auto-add in
 the project’s workflow settings and run the command with your own login because Apps cannot write user-owned projects.
 
-On a new project Sheriff creates **All open by stage** first, followed by Needs human,
-Blocked, Ready, In flight and Awaiting verification. Once GitHub confirms all six views,
+On a new project Sheriff creates **All open by stage** first, followed by **All issues** (unfiltered),
+Needs human, Blocked, Ready, In flight and Awaiting verification. Once GitHub confirms all seven views,
 Sheriff removes the untouched starter tab called **View 1**. A customized tab stays.
 On existing projects Sheriff keeps your tabs and their order. If you have an unused
 **View 1**, check the other views first, then delete just that view from its tab menu.
 
-**All open by stage** shows open work and keeps merged issues visible through release and
-verification. A closing reference can close the GitHub issue at merge while Sheriff still needs
-a live check. Look in the **Released** column or **Awaiting verification** for those tasks.
-They leave both views when verification closes them with evidence.
+**All open by stage** includes open work and completed tasks awaiting release or evidence.
+**Awaiting verification** includes Released tasks and completed work closed before reaching
+Merged. **All issues** keeps the full history, including Verified and Parked cards.
 
 Sheriff preserves existing views. To repair an older **All open by stage** view, select the board
 layout, use **Stage** for columns, turn off row grouping and save the filter
-`(is:open OR stage:Released,Merged) -label:decision`. Use `-type:Decision` instead of
-`-label:decision` if the organization uses the Decision issue type. For **Awaiting verification**
-save `stage:Released`. Check the saved results against a closed issue that still needs verification.
-If the GitHub client cannot combine these filters, use the separate **Awaiting verification** view.
+`(is:open OR (reason:completed -stage:Verified,Parked)) -label:decision`. For **Awaiting verification**
+save `((is:open stage:Released) OR (reason:completed -stage:Verified,Parked,Merged)) -label:decision`.
+Use `-type:Decision` in place of `-label:decision` if the organization uses the Decision issue type.
+Check the results against a completed issue still waiting for evidence. Include
+`sheriff:needs-decision` and `sheriff:needs-person` in **Needs human** and exclude them from **Ready**.
 
 ### Following up on live checks
 
@@ -807,7 +821,7 @@ gh sheriff workers install-verifier --repo OWNER/REPO --login GITHUB_LOGIN --dry
 gh sheriff workers install-verifier --repo OWNER/REPO --login GITHUB_LOGIN
 ```
 
-Every 30 minutes it checks Released tasks marked **Live check**, across contributors. It never
+Every 30 minutes it reports early closures for manual review and checks Released tasks marked **Live check**, across contributors. It never
 claims tasks, starts agents or spends an author's AI allowance. If no check matches, T3 asks
 for help once. Acknowledging the notice leaves the issue at Released. Exercise the feature in
 production and record your observations with `gh sheriff task verify NUMBER --evidence-file FILE`.
@@ -848,7 +862,7 @@ git switch -c ai/LOGIN-FIX                    # then push and open the pull requ
 - Each item in `status --json` (and `task show`) has `id`, `number`, `title`, `url`, `open`, `reason`, `created`,
   `updated`, `closed`, `type`, `labels`, `priority`, `decision`, `needs_decision`, `asked`, `stage`, `verify`, `next`,
   `claimed_by`, `assignees`, `blocked_by` (`number`, `open`, `title`) and `awaits_reply`. The top-level keys are
-  `replies_waiting`, `needs_you`, `blocked`, `ready`, `stages` (one list per Stage) and `no_stage`.
+  `replies_waiting`, `needs_you`, `blocked`, `ready`, `stages` (one list per Stage), `pending_checks` and `no_stage`.
 - `claim` writes the claimant into `Claimed by`. It is refused when someone else holds the task, and changes nothing
   when you already do, so run it again before you push: it succeeds only while the task is still yours.
 - The claimant is `--by`, else `SHERIFF_AGENT`, else your gh login. An agent that acts as a GitHub App has no login,

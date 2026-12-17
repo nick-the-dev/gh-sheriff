@@ -37,6 +37,13 @@ def mark(sha):
 
 MERGED = {"A": [pr("MERGED", C1, "2026-11-02")]}
 SINCE = "2026-11-02T00:00:00Z"
+NATIVE = dict(__typename="PullRequest", number=4, state="MERGED", isCrossRepository=False, baseRefName="main",
+              repository={"nameWithOwner": "o/r"}, mergedAt="2026-11-02", mergeCommit={"oid": C1})
+
+
+def completed(task=None, stage=None, closer=None):
+    return dict(item(task, stage=stage, verify="Live check" if stage else None, is_open=False, reason="COMPLETED"),
+                closer=closer, linked_pr=bool(closer))
 
 
 def derive(entry, prs, live=()):
@@ -257,6 +264,40 @@ class SyncTest(unittest.TestCase):
         result, calls = self.run_sync(items, {"A": [pr("MERGED", C1, "2026-11-02")], "B": [pr("MERGED", C1, "2026-11-02")]})
         self.assertEqual((result["changes"], calls), ([], []))
 
+    def test_native_closing_merge_recovers_unstaged_issues_and_respects_deployment(self):
+        closed = completed(closer=NATIVE)
+        for live, stage in [((), "Merged"), ((C1,), "Released")]:
+            result, calls = self.run_sync([closed], {}, live=live)
+            self.assertEqual(calls, [("set", None, {"stage": stage, "verify": "Live check"})])
+            self.assertIn("#1", work.sync_text(result))
+        released = dict(closed, stage="Released", verify="Live check")
+        self.assertEqual(self.run_sync([released], {})[1], [])
+        self.assertEqual(self.run_sync([completed(closer=NATIVE)], {}, only="OTHER")[1], [])
+        self.assertEqual(self.run_sync([closed], {}, only="#1")[0]["changes"][0]["to"], "Released")
+
+    def test_native_merge_proof_survives_repeat_sync(self):
+        closed = completed(stage="Verified", closer=NATIVE)
+        self.assertEqual(self.run_sync([closed], {}, comments={None: [mark(C1)]})[1], [])
+        self.assertEqual(self.run_sync([closed], {}, comments={None: [mark(C2)]})[0]["changes"][0]["to"], "Released")
+
+    def test_native_recovery_excludes_unrelated_closures_and_history(self):
+        for change in (dict(isCrossRepository=True), dict(repository={"nameWithOwner": "other/r"}),
+                       dict(baseRefName="dev"), dict(state="OPEN"), dict(__typename="Commit")):
+            self.assertEqual(self.run_sync([completed(closer=dict(NATIVE, **change))], {})[1], [])
+        for change in (dict(decision=True), dict(stage="Parked"), dict(reason="NOT_PLANNED"),
+                       dict(closed="2026-01-01"), dict(closer=None)):
+            self.assertEqual(self.run_sync([dict(completed(closer=NATIVE), **change)], {})[1], [])
+        self.assertEqual(self.run_sync([completed(closer=NATIVE)], {}, since="")[1], [])
+
+    def test_closed_manual_check_stays_pending_without_evidence(self):
+        entry = completed("ABC", "Candidate")
+        self.assertEqual(self.run_sync([entry], {})[1], [])
+        with mock.patch.object(work, "variable", return_value=SINCE), mock.patch.object(work, "issues", return_value=[
+            entry, dict(entry, reason="NOT_PLANNED"), dict(entry, stage="Parked"), dict(entry, decision=True),
+            dict(entry, stage="Verified"), dict(entry, closed="2026-01-01"), dict(entry, stage="Released")
+        ]):
+            self.assertEqual(work.pending_checks(), [entry])
+
     def test_dry_run_writes_nothing(self):
         result, calls = self.run_sync([item(stage="Merged")], {"A": [pr("MERGED", C1, "2026-11-02")]}, apply=False)
         self.assertEqual((calls, result["changes"][0]["to"]), ([], "Released"))
@@ -416,6 +457,15 @@ class ItemTest(unittest.TestCase):
     def test_issue_without_a_task_prefix_has_no_id(self):
         self.assertIsNone(work.to_item(self.node("Add build step to CI"))["id"])
         self.assertEqual(work.to_item(self.node("LOGIN-FIX #12: fix login"))["id"], "LOGIN-FIX")
+
+    def test_closed_event_is_ignored_after_reopening(self):
+        issue = dict(self.node(), state="CLOSED", timelineItems={"nodes": [{"closer": NATIVE}]},
+                     closedByPullRequestsReferences={"totalCount": 1})
+        self.assertEqual(work.to_item(issue)["closer"], NATIVE)
+        self.assertTrue(work.to_item(issue)["linked_pr"])
+        reopened = work.to_item(dict(issue, state="OPEN"))
+        self.assertIsNone(reopened["closer"])
+        self.assertFalse(reopened["linked_pr"])
 
     def test_decision_by_type_or_label(self):
         self.assertTrue(work.to_item(self.node(kind="Decision"))["decision"])
@@ -602,6 +652,32 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertTrue(calls[0][1].endswith("\n\n" + mark(work.NO_MERGE)))
         self.assertEqual(work.marked_sha(calls[0][1]), work.NO_MERGE)
+
+    def test_verify_uses_real_native_merge_even_without_a_task_id(self):
+        entry = completed(stage="Released", closer=NATIVE)
+        args = ["verify", "#1", "--evidence-file", "long"]
+        code, calls, _ = self.call(args, entry)
+        self.assertEqual(code, 0)
+        self.assertTrue(calls[0][1].endswith(mark(C1)))
+        self.assertEqual(self.call(args, entry, live=())[:2], (1, []))
+        self.assertEqual(self.call(args, dict(entry, closer=dict(NATIVE, isCrossRepository=True)))[:2], (1, []))
+
+    def test_verify_manual_completion_requires_evidence_and_no_pr(self):
+        entry = completed("ABC", "Candidate")
+        args = ["verify", "ABC", "--evidence-file", "long"]
+        with mock.patch.object(work, "unchanged", return_value=True):
+            code, calls, _ = self.call(args, entry)
+            self.assertEqual(code, 0)
+            self.assertTrue(calls[0][1].endswith(mark("none")))
+            self.assertEqual(calls[1:], [("set", {"stage": "Verified", "next_action": ""})])
+            for change in (dict(linked_pr=True), dict(closer=NATIVE), dict(open=True), dict(reason="NOT_PLANNED"),
+                           dict(stage="Parked"), dict(stage="Verified"), dict(decision=True)):
+                self.assertEqual(self.call(args, dict(entry, **change))[:2], (1, []))
+            for found in ([pr()], [pr("CLOSED")], MERGED["A"]):
+                self.assertEqual(self.call(args, entry, every={"ABC": found})[:2], (1, []))
+            self.assertEqual(self.call(args[:-1] + ["short"], entry)[:2], (1, []))
+        with mock.patch.object(work, "unchanged", return_value=False):
+            self.assertEqual(self.call(args, entry)[:2], (1, []))
 
     def test_verify_finds_a_merge_older_than_the_recent_pull_requests(self):
         code, calls, _ = self.call(["verify", "A", "--evidence-file", "long"], item(stage="Released"), searched=[pr("MERGED", C2, "2026-10-01", 3)], live=(C2,))

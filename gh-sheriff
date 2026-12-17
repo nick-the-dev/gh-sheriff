@@ -542,7 +542,7 @@ def ensure_secrets(info, names, rotate=False):
 
 
 RELEASE = "v1"
-VERSION = "1.18.0"
+VERSION = "1.19.0"
 SHERIFF_REPO = "nick-the-dev/gh-sheriff"
 FOLLOW_REF = re.compile(r"(nick-the-dev/gh-sheriff/actions/[a-z-]+)@v1 # zizmor: ignore\[unpinned-uses\][^\n]*")
 PINNED_REF = re.compile(r"nick-the-dev/gh-sheriff/actions/[a-z-]+@(v\d+\.\d+\.\d+)")
@@ -1100,13 +1100,16 @@ def find_project(info, title):
 
 
 def view_specs(stage, decision):
-    # A closing reference can close the issue before release or live verification.
-    return (("All open by stage", "board", "(is:open OR stage:Released,Merged) -" + decision, {"vertical_group_by": [stage]}),
-            ("Needs human", "table", "is:open " + decision, {}),
+    # A completed issue may still lack a Stage, a release or verification evidence.
+    labels = f'label:{WORK.DECISION_LABEL},"{WORK.NEEDS_DECISION_LABEL}","{WORK.ASK_LABEL}"'
+    by_type = decision == "type:Decision"
+    return (("All open by stage", "board", "(is:open OR (reason:completed -stage:Verified,Parked)) -" + decision, {"vertical_group_by": [stage]}),
+            ("All issues", "board", "", {"vertical_group_by": [stage]}),
+            ("Needs human", "table", "is:open " + (f"(type:Decision OR {labels})" if by_type else labels), {}),
             ("Blocked", "table", "is:open is:blocked -" + decision, {"group_by": [stage]}),
-            ("Ready", "table", "is:open stage:Candidate -is:blocked", {}),
+            ("Ready", "table", "is:open stage:Candidate -is:blocked -" + labels + (" -type:Decision" if by_type else ""), {}),
             ("In flight", "board", 'stage:"In progress",Merged', {"vertical_group_by": [stage]}),
-            ("Awaiting verification", "table", "stage:Released", {}))
+            ("Awaiting verification", "table", "((is:open stage:Released) OR (reason:completed -stage:Verified,Parked,Merged)) -" + decision, {}))
 
 
 CHECK_VIEWS = """query($id:ID!){node(id:$id){... on ProjectV2{views(first:50){nodes{
