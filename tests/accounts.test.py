@@ -160,6 +160,21 @@ class Accounts(unittest.TestCase):
             api.assert_called_with(["api", "-X", "DELETE", path + "/labels/sheriff%3Aneeds-decision"])
 
     def test_plan_reservation_to_artifact_binds_author_and_prevents_replay(self):
+        self.run_reserved_plan([], [])
+
+    def test_self_accept_during_automatic_planning_records_consent_and_prevents_replay(self):
+        accepted = note(11, "/sheriff accept", 12)
+        self.run_reserved_plan([accepted], [accepted])
+        self.run_reserved_plan([], [accepted])
+
+    def test_reserved_plan_stops_on_handoff_sponsorship_or_withdrawal(self):
+        accepted = note(11, "/sheriff accept", 12)
+        for notes in [[note(22, "/sheriff accept", 11)], [note(11, "/sheriff sponsor", 11)],
+                      [note(22, "/sheriff accept", 11), accepted]]:
+            self.run_reserved_plan(notes, notes, paused=True)
+        self.run_reserved_plan([accepted], [], paused=True)
+
+    def run_reserved_plan(self, before, after, paused=False):
         issue = dict(task(), author="alex", author_bot=False)
         accounts.policy.return_value = {"11": dict(POLICY["11"], models={"plan": "claude:planner"})}
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(accounts, "STATE", pathlib.Path(folder)), \
@@ -179,9 +194,24 @@ class Accounts(unittest.TestCase):
             path = pathlib.Path(folder) / "plan.json"
             args = ["run", "--issue", "7", "--request", request, "--base", BASE, "--workdir", folder,
                     "--prompt", str(ROOT / "prompts/plan.md"), "--out", str(path)]
+            original = issue["comments"][:]
+            issue["comments"] = original + before
+
+            def lookup(*_):
+                issue["comments"] = original + after
+                return "fixture"
+
+            accounts.credential.side_effect = lookup
             self.assertEqual(plan.main(args), 0)
             result = json.loads(path.read_text())
-            self.assertTrue(result["ok"])
+            receipt = pathlib.Path(folder) / "42" / "plan-7-1"
+            if paused:
+                self.assertTrue(result["paused"])
+                call.assert_not_called()
+                self.assertFalse(receipt.exists())
+                return
+            self.assertTrue(result["ok"], result.get("failure"))
+            self.assertEqual(json.loads(receipt.read_text())["acceptance"], 12 if after else 0)
             self.assertEqual(call.call_args.args[0], ("claude", "planner"))
             self.assertEqual(plan.usage_of(plan.plan_comment(result))["usage"]["payer_id"], 11)
             self.assertEqual(plan.main(args), 0)

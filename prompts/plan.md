@@ -82,5 +82,6 @@ How a person or agent confirms in production that the problem is gone, and what 
 ## Out of scope
 What this plan deliberately leaves alone.
 
-Keep the whole answer under 20,000 characters. Do not wrap it in a code fence and add nothing before the first heading
-or after the last section.
+Aim for at most 1,500 words and stay under 20,000 characters in total. For broad tasks, group related files,
+decisions and tests by subsystem. Avoid repeating requirements or listing every endpoint. Preserve all acceptance
+criteria and risks. Do not wrap the answer in a code fence or add anything before the first heading or after the last section.

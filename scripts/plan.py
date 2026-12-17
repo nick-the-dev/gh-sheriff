@@ -66,7 +66,8 @@ IMAGE_TIMEOUT = 30
 IMAGE_HOSTS = {"private-user-images.githubusercontent.com", "user-images.githubusercontent.com", "objects.githubusercontent.com"}
 IMAGE_TYPES = ((b"\x89PNG\r\n\x1a\n", "png"), (b"\xff\xd8\xff", "jpg"), (b"GIF87a", "gif"), (b"GIF89a", "gif"))
 HTML_ACCEPT = ["-H", "Accept: application/vnd.github.html+json"]
-PLAN_LIMIT = 20_000
+# Leave room for escaped markup, attribution and usage in one issue comment.
+PLAN_LIMIT = 30_000
 TITLE_LIMIT = 300
 BODY_LIMIT = 20_000
 COMMENT_LIMIT = 4_000
@@ -656,18 +657,28 @@ def prepare(args):
 
 def run_plan(args):
     request = json.loads(args.request)
+    binding = request.get("account")
     record = {"issue": args.issue, "version": int(request["version"]), "ok": False}
     try:
-        spec = accounts.model(request.get("account"), "plan", reviewers.parse_spec(args.model or DEFAULT_MODEL))
+        spec = accounts.model(binding, "plan", reviewers.parse_spec(args.model or DEFAULT_MODEL))
         web = reviewers.web_tools(args.web, args.fetch_domains)
 
         def check():
             issue = read_issue(args.issue, gh_json)
             if not issue or not open_reservation(issue["comments"], request["comment_id"], record["version"], request["app"]):
                 raise accounts.Paused("plan reservation is no longer open")
-            return accounts.resolve(issue)
+            current = accounts.resolve(issue)
+            # An opted-in author can claim their own issue while the planner starts.
+            # Pin the first explicit acceptance for the next check and the receipt.
+            if binding and binding["acceptance"] == 0 and binding["payer"] == issue["author_id"]:
+                changes = [c for c in issue["comments"] if not c["edited"] and c.get("user_id")
+                           and c["body"].strip() in ("/sheriff accept", "/sheriff sponsor")]
+                if (len(changes) == 1 and accounts.acceptance(changes)
+                        and current == dict(binding, acceptance=changes[0]["id"])):
+                    binding["acceptance"] = current["acceptance"]
+            return current
         operation = "plan-" + str(args.issue) + "-" + str(record["version"])
-        invoke = accounts.runner(reviewers, request.get("account"), check, lambda: operation)
+        invoke = accounts.runner(reviewers, binding, check, lambda: operation)
         result = invoke(spec, pathlib.Path(args.prompt).read_text(), args.workdir, turns=args.turns, web=web if spec[0] == "claude" else ())
     except accounts.Paused as exc:
         record["paused"] = True

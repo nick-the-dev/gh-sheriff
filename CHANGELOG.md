@@ -7,6 +7,15 @@ release is made.
 
 ## [Unreleased]
 
+## [1.19.2] - 2026-12-17
+
+### Fixed
+
+- When an author who enabled automatic planning accepts their own task while the planner starts,
+  Sheriff records the acceptance and continues. A change of payer, sponsorship or model still stops the call.
+- Sheriff asks for more concise plans on broad tasks and accepts complete plans up to 30,000 characters
+  so a small overrun no longer wastes a model call. It never truncates the plan or retries a paid call on its own.
+
 ## [1.19.1] - 2026-12-17
 
 ### Fixed
@@ -489,7 +498,8 @@ First versioned release. Sheriff is in beta: behaviour, settings and messages ca
   a person set is never changed.
 - Plans and reviews are written in plain language.
 
-[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.19.1...HEAD
+[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.19.2...HEAD
+[1.19.2]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.19.1...v1.19.2
 [1.19.1]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.19.0...v1.19.1
 [1.19.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.18.0...v1.19.0
 [1.18.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.17.0...v1.18.0
