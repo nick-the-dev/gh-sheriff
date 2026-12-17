@@ -428,6 +428,45 @@ class AutoMerge(unittest.TestCase):
 
 
 class Workspace(unittest.TestCase):
+    def test_repair_can_report_the_whole_pr_but_must_cover_every_edit(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / ".worktrees" / "ABC"
+            path.mkdir(parents=True)
+            def git(*args):
+                return w.git(path, "-c", "user.name=Test", "-c", "user.email=t@example.org", *args)
+            git("init", "-b", "ai/ABC")
+            (path / "unrelated").write_text("base")
+            git("add", "unrelated")
+            git("commit", "-m", "base")
+            git("update-ref", "refs/remotes/origin/trunk", "HEAD")
+            files = ["app", "guide", "helper", "tests"]
+            for name in files:
+                (path / name).write_text(name)
+            git("add", "--", *files)
+            git("commit", "-m", "first round")
+            settings = dict(cfg, root=root, check=["true"])
+            active = dict(job, path=str(path), base=git("rev-parse", "HEAD"), pr=5)
+            for name in ("app", "tests"):
+                (path / name).write_text("repaired")
+            # Resuming the same step after the original strict check staged the edits.
+            with self.assertRaisesRegex(w.Error, "file list"):
+                w.test(settings, dict(active, pr=None), files)
+            result = w.test(settings, active, files)
+            self.assertEqual(git("diff", "--cached", "--name-only").splitlines(), ["app", "tests"])
+            self.assertEqual(result["tree"], git("write-tree"))
+            for reported in (files + ["unrelated"], ["app", "guide", "helper"]):
+                with self.assertRaisesRegex(w.Error, "file list"):
+                    w.test(settings, active, reported)
+            for name in ("unrelated", "new"):
+                (path / name).write_text("not reported")
+                with self.assertRaisesRegex(w.Error, "file list"):
+                    w.test(settings, active, files)
+                git("restore", "unrelated")
+            (path / "new").unlink()
+            git("mv", "unrelated", "renamed")
+            with self.assertRaisesRegex(w.Error, "file list"):
+                w.test(settings, active, files + ["renamed"])
+
     def test_only_the_tested_tree_can_ship(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / ".worktrees" / "ABC"
