@@ -170,6 +170,12 @@ def acceptance(comments):
     return command(comments, "/sheriff accept")
 
 
+def authorized_head(comments, accepted, pr, head):
+    approval = "/sheriff authorize " + str(pr) + " " + head
+    return any(row["id"] > accepted["id"] and row.get("user_id") == accepted["user_id"] and not row["edited"]
+               and row["body"].strip() == approval for row in comments)
+
+
 def resolve(issue, pr=0, head="", pr_author=None):
     if not issue or not issue["open"]:
         raise Paused("need an open task")
@@ -185,8 +191,7 @@ def resolve(issue, pr=0, head="", pr_author=None):
             raise Paused("a registered person must accept the task before review")
         if pr_author != payer:
             approval = "/sheriff authorize " + str(pr) + " " + head
-            if not any(row["id"] > accepted["id"] and row.get("user_id") == payer and not row["edited"]
-                       and row["body"].strip() == approval for row in issue["comments"]):
+            if not authorized_head(issue["comments"], accepted, pr, head):
                 raise Paused("the owner must confirm this PR head on the task with `" + approval + "`")
     elif not accepted and not sponsor and account.get("auto_plan") is not True:
         raise Paused("the issue author has not enabled automatic planning")

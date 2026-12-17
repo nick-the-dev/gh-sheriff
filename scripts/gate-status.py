@@ -150,9 +150,18 @@ def personal_author(number, view):
         return None
     pr = gh_json(["api", "repos/{owner}/{repo}/pulls/" + str(number)])
     user = pr.get("user") or {}
-    if (user.get("type") == "User" and user.get("id") == accepted["user_id"]
-            and (pr.get("head") or {}).get("sha") == view.get("headRefOid")):
+    head = (pr.get("head") or {}).get("sha")
+    if not head or head != view.get("headRefOid"):
+        return None
+    if user.get("type") == "User" and user.get("id") == accepted["user_id"]:
         return user["id"]
+    # A shared writer cannot answer for the owner. Require both the owner's explicit
+    # authorization of this head and their current maintainer access to the repository.
+    if accepted.get("author") and planner.accounts.authorized_head(issue["comments"], accepted, number, head):
+        access = gh_json(["api", "repos/{owner}/{repo}/collaborators/" + accepted["author"] + "/permission"])
+        if (access.get("role_name") in planner.MAINTAINER_ROLES
+                and (access.get("user") or {}).get("id") == accepted["user_id"]):
+            return accepted["user_id"]
     return None
 
 
@@ -290,8 +299,10 @@ def merge_status(number, comments, prod_failures, listed, override, decision="",
         if bundled:
             return "success", "production is healthy and the last deploy succeeded, comments answered" + suffix
         return "success", "production serves the default branch and is healthy, deploy green, comments answered" + suffix
-    transient = all(any(mark in item for mark in TRANSIENT) for item in failures)
-    return ("pending" if transient else "failure"), failures[0]
+    for item in failures:
+        if not any(mark in item for mark in TRANSIENT):
+            return "failure", item
+    return "pending", failures[0]
 
 
 def target_url():
