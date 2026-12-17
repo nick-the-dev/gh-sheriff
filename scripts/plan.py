@@ -484,18 +484,26 @@ def reserve(args):
     named = "" if task_id(issue["title"]) or issue["author_bot"] else name_task(issue["title"], issue["number"])
     candidate = dict(issue, title=(named + ": " + issue["title"])[:TITLE_MAX]) if named else issue
     decided = decide(candidate, slug, role, logins(args.ack_authors), logins(args.unlock_authors), args.rounds, now, opened, logins(args.deciders))
+    named = named if decided["action"] == "plan" else ""
+    if named:
+        gh_json(["api", "-X", "PATCH", "repos/{owner}/{repo}/issues/" + str(args.issue), "-f", "title=" + candidate["title"]])
     binding = None
     if decided["action"] == "plan" and accounts.enabled():
         try:
             binding = accounts.resolve(issue)
         except accounts.Paused as exc:
-            body = "Sheriff paused planning. " + str(exc) + "."
+            body = "**Planning paused before calling the model.** " + escape(str(exc)) + "."
+            if decided["version"] == 1:
+                flag_decision(issue)
+                body += ("\n\nAsk a maintainer to check enrollment and automatic planning consent. "
+                         "Before acceptance, an enrolled person can instead volunteer their own account by commenting "
+                         "`/sheriff sponsor`. Once an account is available, a maintainer comments `/sheriff plan` "
+                         "separately on this issue. No new issue is needed.")
+            else:
+                body += "\n\nAsk a maintainer to check the responsible account and request `/sheriff replan <reason>`."
             if not any(c["body"] == body and c["bot"] and bare(c["author"]) == slug for c in issue["comments"]):
                 post_comment(args.issue, body)
             return output(skip=str(exc), **empty)
-    named = named if decided["action"] == "plan" else ""
-    if named:
-        gh_json(["api", "-X", "PATCH", "repos/{owner}/{repo}/issues/" + str(args.issue), "-f", "title=" + candidate["title"]])
     if decided["action"] == "skip":
         return output(skip=decided["why"], **empty)
     if decided["action"] == "budget":
@@ -717,17 +725,24 @@ def warning(text):
     print(json.dumps({"ok": False, "warning": text}), file=sys.stderr, flush=True)
 
 
-def apply_decision(issue, version, question, deciders):
-    path = "repos/{owner}/{repo}/issues/" + str(issue["number"])
-    if not question:
-        if DECISION_LABEL in issue.get("labels", []):
-            gh_json(["api", "-X", "DELETE", path + "/labels/" + urllib.parse.quote(DECISION_LABEL, safe="")])
+def flag_decision(issue):
+    if DECISION_LABEL in issue.get("labels", []):
         return
+    path = "repos/{owner}/{repo}/issues/" + str(issue["number"])
     try:
         run(["gh", "label", "create", DECISION_LABEL, "--color", DECISION_STYLE[0], "--description", DECISION_STYLE[1], "--force"])
         gh_json(["api", "-X", "POST", path + "/labels", "-f", "labels[]=" + DECISION_LABEL])
     except PlanError as exc:
         warning("decision of issue " + str(issue["number"]) + ": the label was not set: " + str(exc))
+
+
+def apply_decision(issue, version, question, deciders):
+    if not question:
+        if DECISION_LABEL in issue.get("labels", []):
+            path = "repos/{owner}/{repo}/issues/" + str(issue["number"])
+            gh_json(["api", "-X", "DELETE", path + "/labels/" + urllib.parse.quote(DECISION_LABEL, safe="")])
+        return
+    flag_decision(issue)
     who = [login for login in deciders if not login.endswith("[bot]")]
     if not deciders and issue["author"] and not issue["author_bot"]:
         who = [issue["author"]]

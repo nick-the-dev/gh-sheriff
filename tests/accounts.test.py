@@ -131,6 +131,34 @@ class Accounts(unittest.TestCase):
             issue["comments"][0]["author"] = login
             self.assertEqual(accounts.payer_notice(issue, binding), "Using a personal AI account.")
 
+    def test_plain_task_waits_for_an_account_then_resumes_under_its_sponsor(self):
+        issue = dict(task(author=33), author="lee", author_bot=False, title="Fix mobile login", labels=[])
+        with mock.patch.dict(os.environ, {"GH_ACTOR_LOGIN": "gate[bot]"}), mock.patch.object(plan, "read_issue", return_value=issue), \
+                mock.patch.object(plan, "make_role", return_value=lambda login: "maintain"), mock.patch.object(plan, "run"), \
+                mock.patch.object(plan, "post_comment", return_value="10") as post, mock.patch.object(plan, "output") as output, \
+                mock.patch.object(plan, "gh_json") as api, mock.patch.object(accounts, "credential") as credential:
+            args = ["reserve", "--issue", "7", "--event", "opened"]
+            self.assertEqual(plan.main(args), 0)
+            self.assertEqual(output.call_args.kwargs["request"], "")
+            body = post.call_args.args[1]
+            self.assertIn("/sheriff sponsor", body)
+            self.assertIn("/sheriff plan", body)
+            path = "repos/{owner}/{repo}/issues/7"
+            issue["title"] = "FIX-MOBILE-LOGIN-7: Fix mobile login"
+            api.assert_any_call(["api", "-X", "PATCH", path, "-f", "title=" + issue["title"]])
+            api.assert_any_call(["api", "-X", "POST", path + "/labels", "-f", "labels[]=" + plan.DECISION_LABEL])
+            issue["labels"].append(plan.DECISION_LABEL)
+            issue["comments"].append(note(None, body, bot=True, author="gate[bot]", created="2026-01-01T10:00:00Z"))
+            self.assertEqual(plan.main(args), 0)
+            post.assert_called_once()
+            issue["comments"].extend(note(22, "/sheriff " + text, i, bot=False, author="sam", created=f"2026-01-01T10:0{i}:00Z")
+                                     for i, text in enumerate(("sponsor", "plan"), 2))
+            self.assertEqual(plan.main(["reserve", "--issue", "7", "--event", "created"]), 0)
+            self.assertEqual(json.loads(output.call_args.kwargs["request"])["account"]["payer"], 22)
+            credential.assert_not_called()
+            plan.apply_decision(issue, 1, "", ())
+            api.assert_called_with(["api", "-X", "DELETE", path + "/labels/sheriff%3Aneeds-decision"])
+
     def test_plan_reservation_to_artifact_binds_author_and_prevents_replay(self):
         issue = dict(task(), author="alex", author_bot=False)
         accounts.policy.return_value = {"11": dict(POLICY["11"], models={"plan": "claude:planner"})}

@@ -300,8 +300,8 @@ PNG, JPEG, GIF or WebP) are downloaded for the planner, which looks at them; the
 reads only the first form); never Decision issues or pull requests. An issue a person opens without an ID is renamed first, when it would be planned:
 `<WORDS>-<number>: <title>`: three title words (short words such as "a", "the" or "on" dropped, each word cut to 12
 characters) plus the issue number, so `Login page broken on mobile` (#57) becomes
-`LOGIN-PAGE-BROKEN-57: Login page broken on mobile`, and the start comment says so. Within a minute of opening it
-carries its ID and "Sheriff is writing plan v1". Issues opened by bots are not renamed.
+`LOGIN-PAGE-BROKEN-57: Login page broken on mobile`. Sheriff posts a progress comment when planning starts.
+Issues opened by bots are not renamed.
 
 **Title-only issues.** After posting the first plan, Sheriff fills an empty description with
 the opening paragraph of the plan's Problem section and a link to the original plan. It uses
@@ -309,9 +309,14 @@ the issue title if the paragraph is missing, too long or contains unsafe markup.
 checks the description again before writing and leaves existing text alone. Replans stay
 in the comments. The latest plan and its open questions still govern the work.
 
-**Who triggers planning.** A task issue opened by a bot, an admin, a maintainer or a login in `SHERIFF_ACK_AUTHORS` is
-planned at once; for anyone else's, one of them comments `/sheriff plan`. A planned issue is not planned again, and open
-issues are never planned in bulk. Only those trusted authors' comments reach the planner.
+**Who triggers planning.** Sheriff starts planning on issues opened by a bot, an admin, a maintainer or a login
+in `SHERIFF_ACK_AUTHORS`. For other authors, one of those trusted users comments `/sheriff plan`. Only trusted
+authors' comments reach the planner. Sheriff skips already planned issues and never plans open issues in bulk.
+
+With personal accounts, the author must also opt in. If the first plan pauses for account setup or consent,
+the task keeps its ID and appears in **Needs human** with instructions. Resolve the account issue or arrange
+[sponsorship](COLLABORATION.md#how-ownership-changes), then have a maintainer comment `/sheriff plan` on
+the same issue. The first successful plan clears the hold unless it asks a decision question.
 
 **The plan binds the pull request.** `Merge gate` stays pending ("needs a Sheriff plan on #N") until the task issue has
 a current plan, and the review checks the pull request against it: a different approach, files outside the plan or
