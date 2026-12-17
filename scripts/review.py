@@ -23,6 +23,7 @@ SHA = re.compile(r"[0-9a-f]{40}")
 DEFAULT_FINAL = ("claude", "claude-opus-5-5")
 MARKER = re.compile(r"<!--\s*sheriff-review\s+sha=([0-9a-f]{40})\s+base=([0-9a-f]{40})(?:\s+patch=[0-9a-f]{40})?\s+stage=(first|final|budget|reuse)\s+model=(\S+)\s+verdict=(clean|blocked)\s*-->")
 START = re.compile(r"<!--\s*sheriff-start\s+sha=([0-9a-f]{40})\s+base=([0-9a-f]{40})\s+plan=(first|final)\s*-->")
+RESERVATION = re.compile(r"<!-- sheriff-run id=([0-9]+) attempt=([0-9]+) plan=([0-9]+\.[0-9]+) acceptance=([0-9]+) -->")
 UNLOCK = re.compile(r"\s*/sheriff review\s*")
 FIRST_PASS = "<!-- sheriff-first-pass -->"
 DOCS_SUFFIXES = (".md", ".mdx", ".rst")
@@ -160,7 +161,20 @@ def unlocker(login, author, listed):
     return role in ("admin", "maintain")
 
 
-def history(number, slug, listed=()):
+def active_attempt(run_id, attempt):
+    try:
+        run = gh_json(["api", "repos/{owner}/{repo}/actions/runs/" + run_id])
+    except ReviewError as exc:
+        if "(HTTP 404)" in str(exc):  # A deleted workflow run cannot still own this round.
+            return False
+        raise
+    if not isinstance(run, dict) or not run.get("status") or not run.get("run_attempt"):
+        raise ReviewError("cannot determine the status of Sheriff workflow run " + run_id)
+    return str(run["run_attempt"]) == attempt and run["status"] != "completed"
+
+
+def history(number, slug, listed=(), target=None):
+    """Count prior rounds, or return None if a live attempt already owns this target."""
     author, reviews = app_reviews(number, slug)
     counts = {"first": 0, "final": 0, "unlocks": 0, "edited": False}
     last_edit = ""
@@ -171,6 +185,11 @@ def history(number, slug, listed=()):
             continue
         lines = str(review.get("body") or "").rstrip().splitlines()
         match = (MARKER.fullmatch(lines[-1].strip()) or START.fullmatch(lines[-1].strip())) if lines else None
+        # Reserve jobs are serialized per PR. A second review job would cancel the original.
+        if target and match and match.re is START and len(lines) >= 2 and not review.get("lastEditedAt"):
+            held = RESERVATION.fullmatch(lines[-2])
+            if held and (match[1], match[2], held[3], held[4]) == target and active_attempt(held[1], held[2]):
+                return None
         if match and match.group(3) in ("first", "final"):
             counts[match.group(3)] += 1
         if match and match.re is MARKER and match.group(3) != "first" and lines[-2:-1] == [FIRST_PASS]:
@@ -307,7 +326,7 @@ def reserve(args):
     if stages - {"budget"}:
         return output(skip="already reviewed at this head and base", **empty)
     listed = tuple(name.strip().lower() for name in (args.unlock_authors or "").split(",") if name.strip())
-    counts = history(args.pr, slug, listed)
+    binding = None
     if accounts.enabled():
         try:
             if planning and not plan_version:
@@ -320,6 +339,12 @@ def reserve(args):
                 gh_json(["api", "-X", "POST", "repos/{owner}/{repo}/pulls/" + str(args.pr) + "/reviews",
                          "-f", "event=COMMENT", "-f", "commit_id=" + head, "-f", "body=" + body])
             return output(skip=str(exc), **empty)
+    plan_ref = f"{plan_version}.{plan_id}"
+    acceptance = str(binding["acceptance"]) if binding else "0"
+    counts = history(args.pr, slug, listed, (head, base_sha, plan_ref, acceptance))
+    if counts is None:
+        return output(skip="review already in progress", **empty)
+    if binding:
         counts.update(account=binding, app=slug, branch=args.default_branch)
     first_spec, final_spec = review_models(args, counts)
     steps = plan(counts, first_spec, False, args.first_rounds, args.final_rounds)
@@ -339,8 +364,10 @@ def reserve(args):
     link = " ([workflow run](" + server + "/" + repo + "/actions/runs/" + run_id + "))" if server and repo and run_id else ""
     if counts.get("account"):
         link += ". " + accounts.payer_notice(issue, binding) + " If interrupted, check the workflow before retrying."
-    body = ("Sheriff review in progress at head `" + head[:12] + "`" + link
-            + "\n\n<!-- sheriff-start sha=" + head + " base=" + base_sha + " plan=" + stage + " -->")
+    attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "1")
+    reservation = f"<!-- sheriff-run id={run_id} attempt={attempt} plan={plan_ref} acceptance={acceptance} -->\n" if run_id else ""
+    body = ("Sheriff review in progress at head `" + head[:12] + "`" + link + "\n\n" + reservation
+            + "<!-- sheriff-start sha=" + head + " base=" + base_sha + " plan=" + stage + " -->")
     created = gh_json(["api", "-X", "POST", "repos/{owner}/{repo}/pulls/" + str(args.pr) + "/reviews",
                        "-f", "event=COMMENT", "-f", "commit_id=" + head, "-f", "body=" + body]) or {}
     review_id = str(created.get("id") or "")
