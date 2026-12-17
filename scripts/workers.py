@@ -167,13 +167,22 @@ def install(args):
     route(cfg, False)
     if cfg["smart"]:
         route(cfg, True)
-    target = directory / (name + ".ts")
-    require(not target.exists() or old, "unmanaged workflow at the target path")
-    template = (HERE.parent / "templates/workers.ts").read_text()
-    content = template.replace("__CONFIG__", json.dumps(str(config))).replace("__NAME__", json.dumps(name))
+    target = save_workflow(cfg, directory, data, "workers.ts", args.dry_run)
+    return dict(workflow=str(target), writer=cfg["login"], account=cfg["owner"], repo=cfg["repo"],
+                dry_run=args.dry_run, observe=cfg["observe"], accept_own=cfg["accept"], only=args.only,
+                auto_merge_docs=cfg["autoMergeDocs"], auto_update=cfg["autoUpdate"],
+                normal=cfg["normal"], smart=cfg["smart"], slots=cfg["slots"], check=check)
+
+
+def save_workflow(cfg, directory, data, template, dry_run):
+    target = directory / (cfg["name"] + ".ts")
+    config = data / "config.json"
+    require(not target.exists() or config.is_file(), "unmanaged workflow at the target path")
+    template = (HERE.parent / "templates" / template).read_text()
+    content = template.replace("__CONFIG__", json.dumps(str(config))).replace("__NAME__", json.dumps(cfg["name"]))
     require(not target.exists() or target.read_text() == content,
             f"workflow definition changed. Drain existing runs and move {target} outside the workflow directory before upgrading")
-    if not args.dry_run:
+    if not dry_run:
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         data.mkdir(mode=0o700, parents=True, exist_ok=True)
         for file in ("workers.py", "work.py", "plan.py", "gate-status.py", "accounts.py", "reviewers.py"):
@@ -181,10 +190,58 @@ def install(args):
         write(config, json.dumps(cfg, indent=2))
         if not target.exists():
             write(target, content)
-    return dict(workflow=str(target), writer=cfg["login"], account=cfg["owner"], repo=cfg["repo"],
-                dry_run=args.dry_run, observe=cfg["observe"], accept_own=cfg["accept"], only=args.only,
-                auto_merge_docs=cfg["autoMergeDocs"], auto_update=cfg["autoUpdate"],
-                normal=cfg["normal"], smart=cfg["smart"], slots=cfg["slots"], check=check)
+    return target
+
+
+def install_verifier(args):
+    user, info = configure(args.repo)
+    require(user["login"] == args.login, "unexpected verifier login")
+    work.require(work.schema())
+    require(not subprocess.run(["t3", "workflow", "list", "--limit", "1"], capture_output=True).returncode,
+            "start T3 and enable Workflows in Labs")
+    home = Path(os.environ.get("T3CODE_HOME") or Path.home() / ".t3")
+    directory = Path(os.environ.get("T3CODE_WORKFLOWS") or home / "workflows")
+    name = f"sheriff-{info['id']}-verify"
+    data = home / "sheriff" / name
+    cfg = dict(name=name, repo=info["full_name"], repoId=info["id"], base=info["default_branch"],
+               owner=user["id"], login=user["login"])
+    target = save_workflow(cfg, directory, data, "verify.ts", args.dry_run)
+    if not args.dry_run:
+        (data / "checks").mkdir(mode=0o700, exist_ok=True)
+    return dict(workflow=str(target), checks=str(data / "checks"), dry_run=args.dry_run, writer=user["login"])
+
+
+def live_checks(cfg):
+    rows = {i["number"]: i for state in ("OPEN", "CLOSED") for i in work.issues(state, stage="Released")
+            if i["stage"] == "Released" and not i["decision"] and (i["open"] or i["reason"] == "COMPLETED")
+            and i["verify"] == "Live check"}
+    results = []
+    for number, item in rows.items():
+        merge = work.latest_merge(item, work.task_merges(item["id"], cfg["base"]))
+        sha = (merge or {}).get("commit")
+        status = dict(number=number, merge=sha, result="manual")
+        results.append(status)
+        if not work.SHA_RE.fullmatch(sha or ""):
+            continue
+        # Only an operator can install a check. No code, URLs or arguments from the issue or repository.
+        check = HERE / "checks" / f"{number}-{sha}"
+        if not check.is_file() or check.is_symlink():
+            continue
+        try:
+            require(check.stat().st_mode & 0o022 == 0, "unsafe check permissions")
+            result = subprocess.run([str(check)], env=clean_env(), cwd=HERE, stdin=subprocess.DEVNULL,
+                                    capture_output=True, timeout=150)
+            if result.returncode == 75 and (item.get("next") or "").strip():
+                status["result"] = "waiting"
+                continue
+            require(result.returncode == 0 and len(result.stdout) <= 4000, "production check failed")
+            fresh = work.lookup(number)
+            require(fresh == item, "issue changed during verification")
+            work.verify_release(work.require(work.schema()), fresh, result.stdout.decode().strip(), expected=sha)
+            status["result"] = "verified"
+        except (Error, OSError, UnicodeError, subprocess.TimeoutExpired):
+            status["result"] = "failed"
+    return results
 
 
 def eligible(cfg, item):
@@ -619,6 +676,9 @@ def run(op, payload):
     user, info = configure(cfg["repo"])
     require((user["id"], user["login"], info["id"], info["default_branch"]) ==
             (cfg["owner"], cfg["login"], cfg["repoId"], cfg["base"]), "writer, repository or base changed")
+    if op == "verify":
+        require(cfg["name"] == f"sheriff-{info['id']}-verify", "use a dedicated verifier installation")
+        return live_checks(cfg)
     if op == "scan":
         return scan(cfg)
     require(not cfg["observe"], "paused in observation mode")
@@ -650,6 +710,10 @@ def run(op, payload):
 def main():
     parser = argparse.ArgumentParser(prog="gh sheriff workers")
     commands = parser.add_subparsers(dest="cmd", required=True)
+    verifier = commands.add_parser("install-verifier", help="install one quiet production verification workflow for the repository")
+    verifier.add_argument("--repo", required=True, help="owner/name")
+    verifier.add_argument("--login", required=True, help="expected GitHub writer")
+    verifier.add_argument("--dry-run", action="store_true")
     add = commands.add_parser("install", help="install one local T3 workflow using your personal GitHub account")
     add.add_argument("--dry-run", action="store_true", help="check the writer and print the proposed setup without writing")
     add.add_argument("--observe", action="store_true", help="scan without starting agents or writing to GitHub")
@@ -668,7 +732,9 @@ def main():
     runtime = commands.add_parser("run", help=argparse.SUPPRESS)
     runtime.add_argument("op")
     args = parser.parse_args()
-    if args.cmd == "install":
+    if args.cmd == "install-verifier":
+        result = install_verifier(args)
+    elif args.cmd == "install":
         if args.refs:
             refs = Path(args.refs).resolve(strict=True)
             args.refs = str(refs)
@@ -680,7 +746,7 @@ def main():
                 os.execvp("vw-run", ["vw-run", "--env-file=" + args.refs, "--", sys.executable, "-I", __file__, *sys.argv[1:]])
         result = install(args)
     else:
-        result = run(args.op, json.load(sys.stdin))
+        result = run(args.op, {} if args.op == "verify" else json.load(sys.stdin))
     print(json.dumps(result, indent=2))
 
 

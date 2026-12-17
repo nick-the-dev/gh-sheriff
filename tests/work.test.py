@@ -458,6 +458,34 @@ class ReplyTest(unittest.TestCase):
 
 
 class OverviewTest(unittest.TestCase):
+    def test_status_keeps_completed_merges_visible_without_restarting_work(self):
+        saved = mock.patch.dict(work.VARIABLES, NO_VARIABLES)
+        saved.start()
+        self.addCleanup(saved.stop)
+        merged = item("WAIT", 1, "Merged", is_open=False, reason="COMPLETED")
+        live = item("LIVE", 2, "Released", is_open=False, reason="COMPLETED", awaits="alex")
+        dropped = item("DROP", 3, "Released", is_open=False, reason="NOT_PLANNED")
+        decision = item("Q", 4, "Released", is_open=False, decision=True, reason="COMPLETED")
+        active = item("NOW", 5, "Released")
+
+        def issues(state, stage=None):
+            return {("OPEN", None): [active], ("CLOSED", "Merged"): [merged],
+                    ("CLOSED", "Released"): [live, dropped, decision, active]}[(state, stage)]
+
+        args = argparse.Namespace(task_command="status", repo="o/r", json=True, mine=False, owner_id=None)
+        with mock.patch.object(work, "issues", issues), mock.patch.object(work, "pull_requests", return_value=({}, "main")):
+            view = work.run(args)
+            self.assertEqual(view["stages"]["Merged"], [merged])
+            self.assertEqual(view["stages"]["Released"], [active, live])
+            self.assertIn("Released: 2", work.render(view))
+            for key in ("ready", "needs_you", "blocked", "replies_waiting"):
+                self.assertEqual(view[key], [])
+            args.mine = True
+            with mock.patch.object(work, "user_id", return_value=1), mock.patch.object(work, "accepted_by", side_effect=lambda i: i["number"]):
+                mine = work.run(args)
+            self.assertEqual(mine["stages"]["Merged"], [merged])
+            self.assertEqual(mine["stages"]["Released"], [])
+
     def test_groups(self):
         blocker = {"number": 9, "open": True}
         items = [item("A", 1), item("B", 2, "In progress", blocked_by=[blocker]), item("C", 3, "Merged"), item("D", 4, "Released", blocked_by=[blocker]),
@@ -500,6 +528,18 @@ class MakeIdTest(unittest.TestCase):
 
 
 class CommandTest(unittest.TestCase):
+    def test_automated_verification_refuses_stale_duplicate_or_partial_evidence(self):
+        task = item(stage="Released", is_open=False, reason="COMPLETED")
+        for expected, current, marked, prs in [
+                (C2, True, set(), MERGED), (C1, False, set(), MERGED), (C1, True, {C1}, MERGED),
+                (C1, True, set(), {"A": MERGED["A"] + [pr(number=11)]}), (C1, True, set(), {})]:
+            with mock.patch.object(work, "pull_requests", return_value=(prs, "main")), \
+                    mock.patch.object(work, "task_merges", return_value=[]), mock.patch.object(work, "unchanged", return_value=current), \
+                    mock.patch.object(work, "recorded", return_value={task["node"]: marked}), mock.patch.object(work, "comment") as comment:
+                with self.assertRaises(work.WorkError):
+                    work.verify_release(KNOWN, task, "Production evidence " * 4, expected)
+                comment.assert_not_called()
+
     def call(self, argv, entry=None, prs=None, known=KNOWN, open_items=(), closed=(), live=(C1,), searched=(), every=None):
         calls = []
         patches = {
