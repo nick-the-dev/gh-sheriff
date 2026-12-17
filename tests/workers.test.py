@@ -317,6 +317,38 @@ class AutoMerge(unittest.TestCase):
             self.assertEqual(w.merge_docs(self.cfg, self.job, self.info)["ahead"], 7)
             merge.assert_not_called()
 
+    def test_behind_branch_updates_before_repair_only_for_required_actions_ci(self):
+        self.cfg.update(autoUpdate=True)
+        self.job.update(autoUpdate=True)
+        self.pr.update(mergeStateStatus="BEHIND", mergeable="MERGEABLE")
+        failed = dict(name="Tests", app=dict(slug="github-actions"), conclusion="failure", html_url="ci")
+        checks = dict(total_count=1, check_runs=[failed])
+        threads = {"repository": {"pullRequest": {"reviewThreads": {"pageInfo": {"hasNextPage": False}, "nodes": []}}}}
+        task = dict(issue, body="Task")
+        with patch.object(w, "pull", return_value=self.pr), patch.object(w, "controls", return_value=(self.item, task, self.pr)), \
+                patch.object(gate, "gh_pages", return_value=[]), patch.object(w.work, "gql", return_value=threads), \
+                patch.object(w.work, "api", side_effect=lambda args: checks if "check-runs" in args[0] else {"object": {"sha": "live"}}), \
+                patch.object(w.work, "REPO", "o/r"), patch.object(w, "route"):
+            self.assertEqual(w.inspect(self.cfg, self.job), dict(action="update", target="live"))
+            for obj, change in [(self.cfg, dict(autoUpdate=False)), (self.job, dict(autoUpdate=False)),
+                                (self.pr, dict(mergeStateStatus="BLOCKED")), (failed, dict(name="Other")),
+                                (failed, dict(app=dict(slug="other"))),
+                                (checks, dict(total_count=2, check_runs=[failed, dict(failed, name="Other")]))]:
+                with patch.dict(obj, change):
+                    state = w.inspect(self.cfg, self.job)
+                    self.assertEqual(state["action"], "code")
+                    self.assertTrue(state["evidence"]["failures"])
+            with patch.dict(self.pr, reviewDecision="CHANGES_REQUESTED"):
+                self.assertEqual(w.inspect(self.cfg, self.job)["action"], "help")
+            with patch.dict(self.job, updates=2):
+                self.assertEqual(w.inspect(self.cfg, self.job)["action"], "help")
+            review = dict(name="Review", app=dict(slug="judge"), conclusion="failure",
+                          external_id=w.plan.review_key("old", 1, 1))
+            verdict = dict(user=dict(login="judge[bot]"), body="<!-- sheriff-review sha=head verdict=blocked -->")
+            with patch.dict(checks, total_count=2, check_runs=[failed, review]), \
+                    patch.object(gate, "gh_pages", side_effect=[[verdict], [], [], []]):
+                self.assertEqual(w.inspect(self.cfg, self.job)["action"], "code")
+
     def test_update_needs_both_consents_and_a_clean_review_state(self):
         self.cfg.update(autoUpdate=True, autoMergeDocs=False)
         self.job.update(autoUpdate=True)
