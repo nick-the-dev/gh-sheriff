@@ -7,6 +7,24 @@ release is made.
 
 ## [Unreleased]
 
+## [1.18.0] - 2026-12-17
+
+### Added
+
+- An optional T3 verifier checks Released tasks every 30 minutes. It can run a trusted check
+  for one issue and merge, record production evidence or request help without starting an agent.
+
+### Fixed
+
+- `task status` includes completed issues still waiting at Merged or Released. They stay out of
+  the ready and reply queues.
+
+### Upgrading
+
+- Upgrade the CLI for the status fix. To opt in to live checks, run `gh sheriff workers install-verifier`
+  once per repository with `--repo OWNER/REPO --login GITHUB_LOGIN`. Existing coding workflows,
+  permissions and repository settings stay unchanged.
+
 ## [1.17.0] - 2026-12-16
 
 ### Added
@@ -446,7 +464,8 @@ First versioned release. Sheriff is in beta: behaviour, settings and messages ca
   a person set is never changed.
 - Plans and reviews are written in plain language.
 
-[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.17.0...HEAD
+[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.18.0...HEAD
+[1.18.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.17.0...v1.18.0
 [1.17.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.16.1...v1.17.0
 [1.16.1]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.16.0...v1.16.1
 [1.16.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.15.4...v1.16.0

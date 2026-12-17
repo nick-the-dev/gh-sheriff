@@ -161,8 +161,8 @@ ISSUE = """id number title author{login ... on User{databaseId}} state stateReas
   ... on IssueFieldTextValue{value field{... on IssueFieldText{name}}}}}
  blockedBy(first:30){nodes{number state title}}
  comments(last:1){nodes{author{login __typename} body}}"""
-ISSUES_QUERY = ("query($owner:String!,$name:String!,$states:[IssueState!],$field:IssueOrderField!,$direction:OrderDirection!,$cursor:String){"
-                "repository(owner:$owner,name:$name){issues(first:100,after:$cursor,states:$states,orderBy:{field:$field,direction:$direction}){"
+ISSUES_QUERY = ("query($owner:String!,$name:String!,$states:[IssueState!],$field:IssueOrderField!,$direction:OrderDirection!,$cursor:String,$filter:IssueFilters){"
+                "repository(owner:$owner,name:$name){issues(first:100,after:$cursor,states:$states,filterBy:$filter,orderBy:{field:$field,direction:$direction}){"
                 "pageInfo{hasNextPage endCursor} nodes{" + ISSUE + "}}}}")
 NUMBER_QUERY = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){" + ISSUE + "}}}"
 SEARCH_QUERY = "query($q:String!){search(query:$q,type:ISSUE,first:50){nodes{... on Issue{" + ISSUE + "}}}}"
@@ -217,9 +217,11 @@ def priority_key(item):
     return PRIORITIES.index(item.get("priority") or DEFAULT_PRIORITY), item.get("created") or ""
 
 
-def issues(state="OPEN", pages=MAX_PAGES):
+def issues(state="OPEN", pages=MAX_PAGES, stage=None):
     field, direction = ("CREATED_AT", "ASC") if state == "OPEN" else ("UPDATED_AT", "DESC")
     variables = dict(names(), states=[state], field=field, direction=direction)
+    if stage:
+        variables["filter"] = {"issueFieldValues": [{"fieldName": FIELDS["stage"], "singleSelectOptionValue": stage}]}
     return [to_item(node) for node in paged(ISSUES_QUERY, variables, lambda data: data["repository"]["issues"], pages)[1]]
 
 
@@ -998,6 +1000,31 @@ def worker_options(command):
     group.add_argument("--owner-id", type=int, help="shared worker routing only, for tasks already accepted by this numeric GitHub user ID")
 
 
+def verify_release(known, item, evidence, expected=None):
+    if item["stage"] != "Released":
+        raise WorkError("#" + str(item["number"]) + " is at " + str(item["stage"]) + "; only released work can be verified")
+    if len(evidence) < EVIDENCE_MIN:
+        raise WorkError("the evidence must say what was exercised in production and what was observed")
+    prs, branch = pull_requests()
+    found = prs.get(item["id"], [])
+    merges = {pr["number"]: pr for pr in [pr for pr in found if pr["state"] == "MERGED"] + task_merges(item["id"], branch)}
+    merge = latest_merge(item, list(merges.values()))
+    every = pull_requests(MAX_PAGES)[0].get(item["id"], []) if not merge and item["id"] else []
+    merge = merge or latest_merge(item, [pr for pr in every if pr["state"] == "MERGED"])
+    if not merge and every:
+        raise WorkError("#" + str(item["number"]) + " has pull requests but no merge known to be released, so there is nothing released to verify")
+    if merge and not (merge["commit"] and release_check(branch)(merge["commit"])):
+        raise WorkError("#" + str(item["number"]) + " has no merge into the default branch known to be released, so there is no released commit to verify")
+    if expected is not None:
+        if (not merge or merge["commit"] != expected or any(pr["state"] == "OPEN" for pr in found)
+                or not unchanged(item) or expected in recorded([item])[item["node"]]):
+            raise WorkError("the task, merge or evidence changed during verification")
+    comment(item, "## Verified in production\n\n" + evidence, VERIFIED_MARK.format(merge["commit"] if merge else NO_MERGE))
+    set_fields(known, item, stage="Verified", next_action="")
+    if item["open"]:
+        close(item)
+
+
 def run(args):
     use_repo(args.repo)
     command = args.task_command
@@ -1013,7 +1040,17 @@ def run(args):
             raise WorkError("the installed board App does not match SHERIFF_BOARD_APP")
         return board_status(args.project or board_title(REPO), args.apply, args.enroll_since, args.issue)
     if command == "status":
-        view = overview(issues("OPEN"), set(pull_requests(merged=False)[0]))
+        active = issues("OPEN")
+        view = overview(active, set(pull_requests(merged=False)[0]))
+        # A closing reference can close the issue before production verification.
+        # Include it in its stage only, never in the worker's ready or reply queues.
+        seen = {row["number"] for row in active}
+        for stage in ("Merged", "Released"):
+            for row in issues("CLOSED", stage=stage):
+                if (row["number"] not in seen and row["stage"] == stage and not row["decision"]
+                        and not row["open"] and row["reason"] == "COMPLETED"):
+                    view["stages"][stage].append(row)
+                    seen.add(row["number"])
         if args.mine or args.owner_id is not None:
             own_tasks(view, args.owner_id if args.owner_id is not None else user_id(), args.owner_id is not None)
         return view if args.json else render(view)
@@ -1053,25 +1090,7 @@ def run(args):
             raise WorkError(item["id"] + " has an open pull request, so its stage follows the pull request and the release; do not set " + args.stage + " by hand")
         set_fields(known, item, stage=args.stage, verify=args.verify, next_action=args.next)
     if command == "verify":
-        if item["stage"] != "Released":
-            raise WorkError("#" + str(item["number"]) + " is at " + str(item["stage"]) + "; only released work can be verified")
-        evidence = read_text(args.evidence_file).strip()
-        if len(evidence) < EVIDENCE_MIN:
-            raise WorkError("the evidence must say what was exercised in production and what was observed")
-        prs, branch = pull_requests()
-        found = prs.get(item["id"], [])
-        merges = {pr["number"]: pr for pr in [pr for pr in found if pr["state"] == "MERGED"] + task_merges(item["id"], branch)}
-        merge = latest_merge(item, list(merges.values()))
-        every = pull_requests(MAX_PAGES)[0].get(item["id"], []) if not merge and item["id"] else []
-        merge = merge or latest_merge(item, [pr for pr in every if pr["state"] == "MERGED"])
-        if not merge and every:
-            raise WorkError("#" + str(item["number"]) + " has pull requests but no merge known to be released, so there is nothing released to verify")
-        if merge and not (merge["commit"] and release_check(branch)(merge["commit"])):
-            raise WorkError("#" + str(item["number"]) + " has no merge into the default branch known to be released, so there is no released commit to verify")
-        comment(item, "## Verified in production\n\n" + evidence, VERIFIED_MARK.format(merge["commit"] if merge else NO_MERGE))
-        set_fields(known, item, stage="Verified", next_action="")
-        if item["open"]:
-            close(item)
+        verify_release(known, item, read_text(args.evidence_file).strip())
     return {"ok": True, "number": item["number"]}
 
 
@@ -1116,7 +1135,7 @@ def add_commands(parser):
     dropped = sub.add_parser("drop", parents=[common], help="close a task as not planned, with the reason, and release its claim")
     dropped.add_argument("task", help="task id or #issue number")
     dropped.add_argument("--reason", required=True)
-    status = sub.add_parser("status", parents=[common], help="open work by stage, ready tasks, and issues where a person commented last")
+    status = sub.add_parser("status", parents=[common], help="open work and outstanding merges and releases, including closed tasks awaiting verification")
     status.add_argument("--json", action="store_true")
     worker_options(status)
     reply = sub.add_parser("reply", parents=[common], help="answer a person's comment on an issue")

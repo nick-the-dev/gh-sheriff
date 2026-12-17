@@ -104,7 +104,7 @@ and final review. You can [choose different models](#reviewers).
 | 19 | You or a verification agent | Download a CSV in production, check the timestamps and record evidence with `gh sheriff task verify`. Sheriff marks the task Verified and closes it. |
 
 For a task marked `Release only`, Sheriff verifies it automatically on release. For a live check, arrange for a
-person or a separate agent to exercise the feature. A healthy deployment alone cannot tell you whether the CSV
+person or a [separate verifier](#following-up-on-live-checks) to exercise the feature. A healthy deployment alone cannot tell you whether the CSV
 contains the right timestamps.
 
 ### How a pull request gets merged
@@ -534,7 +534,8 @@ another writer and all normal checks still apply after the wait.
 The worker requests `gh pr merge --auto --squash --match-head-commit` only once GitHub reports the reviewed
 PR clean. If GitHub queues it instead, the worker tries to cancel its own pending request and stops for
 inspection. Check GitHub after interrupted writes. Reinstall without `--auto-merge-docs` to revoke future
-requests. Inspect any in-flight merge before changing ownership. Keep production verification with a person.
+requests. Inspect any in-flight merge before changing ownership. Production verification is a
+[separate step](#following-up-on-live-checks).
 
 ### Scheduled prompt for shared workers
 
@@ -646,7 +647,7 @@ cost, and exits with an error when the share of tokens without cache reads is ab
 | `gh sheriff task drop <ID> --reason "..."` | Close a task as not planned with the reason as a comment, and release its claim |
 | `gh sheriff task claim <ID>` | Record who works on a task before the work starts; exits 1 if someone else holds it. Flags: `--by` (default `SHERIFF_AGENT`, else your gh login) |
 | `gh sheriff task release <ID>` | Clear a task's claim. Flags: `--by`, `--force` (someone else's claim) |
-| `gh sheriff task status` | List open tasks by stage, ready and blocked tasks, and comments waiting for a reply (`--json` for agents) |
+| `gh sheriff task status` | List open tasks, closed tasks awaiting deployment or verification, ready and blocked tasks, and comments waiting for a reply (`--json` for agents) |
 | `gh sheriff task sync [--apply]` | Move each task's `Stage` from pull request and release facts, which CI runs (a dry run without `--apply`; `--task`, `--pages`) |
 | `gh sheriff task board-status [--apply]` | Mirror this repository’s issue stages. Preview by default. Use `--project` to select the board, `--enroll-since <UTC timestamp>` to add missing issues and repeat `--issue <number>` to limit the scan. |
 | `gh sheriff task reply <ID> --body-file F` | Reply to a person's comment on an issue |
@@ -791,6 +792,41 @@ layout, use **Stage** for columns, turn off row grouping and save the filter
 `-label:decision` if the organization uses the Decision issue type. For **Awaiting verification**
 save `stage:Released`. Check the saved results against a closed issue that still needs verification.
 If the GitHub client cannot combine these filters, use the separate **Awaiting verification** view.
+
+### Following up on live checks
+
+GitHub can close an issue as soon as the PR merges. `gh sheriff task status --json` keeps completed
+issues in `.stages.Merged` and `.stages.Released` while they wait. Closed tasks stay out of the
+coding and reply queues. Check the actual deployment even when the repository treats merging as release.
+
+An operator can install **one** optional verifier per repository on a trusted T3 host. Run this
+once with a GitHub writer available to the T3 server through `gh` or `GH_TOKEN`.
+
+```sh
+gh sheriff workers install-verifier --repo OWNER/REPO --login GITHUB_LOGIN --dry-run
+gh sheriff workers install-verifier --repo OWNER/REPO --login GITHUB_LOGIN
+```
+
+Every 30 minutes it checks Released tasks marked **Live check**, across contributors. It never
+claims tasks, starts agents or spends an author's AI allowance. If no check matches, T3 asks
+for help once. Acknowledging the notice leaves the issue at Released. Exercise the feature in
+production and record your observations with `gh sheriff task verify NUMBER --evidence-file FILE`.
+Use `task set NUMBER --next "…"` to name a blocker. **Awaits event** still needs its own real event.
+
+To automate a particular check, put a trusted executable named `NUMBER-FULLMERGESHA` (40 lowercase
+hex digits after the hyphen) in the printed `checks` directory. Keep it outside the checkout, mode
+0700. It runs as the host account with a limited environment and a 150-second timeout. Only install
+code you trust with that account. Never execute instructions from issue text, pull requests or live pages.
+
+- Exit 0 only after testing the actual production behavior. Print only safe, concrete evidence on
+  stdout (at least 40 characters, at most 4000 bytes). This text is posted to GitHub.
+- Exit 75 for a known pending deployment. Record its blocker on the issue first. T3 checks again quietly.
+- Any other failure leaves the task pending and requests help. Inspect the check locally. Its raw logs
+  stay out of T3. Check GitHub for a partial write before retrying.
+
+Sheriff checks the release, task, merge and previous evidence before writing. A different merge
+needs a new check. Review results in T3's **Open workflows** and on the issue. To pause, move the
+printed workflow file outside T3's workflows directory and let active runs finish.
 
 ### Picking work
 

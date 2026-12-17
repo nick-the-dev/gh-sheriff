@@ -25,6 +25,57 @@ item = dict(number=4, id="ABC", open=True, decision=False, needs_decision=False,
 job = dict(number=4, task="ABC", smart=False, plan=1, version=1, acceptance=2, node="issue")
 
 
+class LiveChecks(unittest.TestCase):
+    sha = "a" * 40
+    released = dict(item, stage="Released", verify="Live check", open=False, reason="COMPLETED", next="Owner deploys the change")
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        home = Path(temp.name)
+        (home / "checks").mkdir()
+        self.check = home / "checks" / ("4-" + self.sha)
+        self.rows = [self.released]
+        self.merge = dict(state="MERGED", commit=self.sha, merged_at="2026-01-02", number=8)
+        for changes in (patch.object(w, "HERE", home),
+                        patch.object(w.work, "issues", side_effect=lambda state, stage: [] if state == "OPEN" else self.rows),
+                        patch.object(w.work, "task_merges", return_value=[self.merge]),
+                        patch.object(w.work, "lookup", return_value=self.released),
+                        patch.object(w.work, "schema", return_value={"missing": []})):
+            changes.start()
+            self.addCleanup(changes.stop)
+
+    def test_only_completed_live_checks_reach_the_verifier(self):
+        self.rows.extend(dict(self.released, number=n, **change) for n, change in enumerate([
+            dict(stage="Verified"), dict(verify="Awaits event"), dict(verify="Release only"), dict(decision=True),
+            dict(reason="NOT_PLANNED")], 5))
+        self.assertEqual(w.live_checks(cfg), [dict(number=4, merge=self.sha, result="manual")])
+
+    def test_hook_is_pinned_and_gets_no_token(self):
+        self.check.write_text('#!/bin/sh\n[ -z "$GH_TOKEN$BW_SESSION" ] || exit 1\necho "Production exercised the live controls and returned the expected result"\n')
+        self.check.chmod(0o700)
+        with patch.dict(os.environ, {"GH_TOKEN": "dummy", "BW_SESSION": "dummy"}), patch.object(w.work, "verify_release") as verify:
+            self.assertEqual(w.live_checks(cfg)[0]["result"], "verified")
+            verify.assert_called_once()
+            self.assertEqual(verify.call_args.kwargs["expected"], self.sha)
+            self.merge["commit"] = "b" * 40
+            self.assertEqual(w.live_checks(cfg)[0]["result"], "manual")
+
+    def test_no_write_for_a_pending_deploy_failure_or_changed_task(self):
+        with patch.object(w.work, "verify_release") as verify, patch.object(w.work, "lookup", return_value=dict(self.released, stage="Parked")):
+            for code, result in [(75, "waiting"), (1, "failed"), (0, "failed")]:
+                self.check.write_text("#!/bin/sh\nexit " + str(code) + "\n")
+                self.check.chmod(0o700)
+                self.assertEqual(w.live_checks(cfg)[0]["result"], result)
+            verify.assert_not_called()
+
+    def test_waiting_without_a_documented_next_step_needs_attention(self):
+        self.rows = [dict(self.released, next=None)]
+        self.check.write_text("#!/bin/sh\nexit 75\n")
+        self.check.chmod(0o700)
+        self.assertEqual(w.live_checks(cfg)[0]["result"], "failed")
+
+
 class Routing(unittest.TestCase):
     def test_only_accepted_or_explicitly_authorized_own(self):
         for author, owner, consent, expected in [(11, None, False, False), (11, None, True, True),
