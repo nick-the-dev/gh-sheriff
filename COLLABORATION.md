@@ -143,6 +143,11 @@ collection and the project collections they need. Sheriff still requires separat
 Post commands as standalone, unedited **issue comments** under a personal GitHub login. The latest valid
 acceptance determines the owner. Never edit or delete the history to transfer ownership.
 
+An eligible contributor can open a task with just a title. When Sheriff cannot find an authorized account for
+the first plan, it flags the issue in **Needs human** before calling a model. After enrollment and consent, a
+maintainer requests `/sheriff plan` on that issue. For sponsorship, the volunteer posts `/sheriff sponsor` first
+and a maintainer posts `/sheriff plan` as a separate comment. An existing acceptance takes precedence.
+
 | Action | Effect |
 |---|---|
 | Open an issue | Sheriff's usual planning rules still apply. The author's account also needs `auto_plan: true`. |

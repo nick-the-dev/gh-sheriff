@@ -7,6 +7,14 @@ release is made.
 
 ## [Unreleased]
 
+## [1.19.1] - 2026-12-17
+
+### Fixed
+
+- A first plan waiting for a personal account or consent now keeps its task ID and appears
+  in Needs human with recovery instructions. A successful plan clears the hold when there
+  is no open decision. The existing account permissions and sponsorship rules still apply.
+
 ## [1.19.0] - 2026-12-17
 
 ### Added
@@ -481,7 +489,8 @@ First versioned release. Sheriff is in beta: behaviour, settings and messages ca
   a person set is never changed.
 - Plans and reviews are written in plain language.
 
-[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.19.0...HEAD
+[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.19.1...HEAD
+[1.19.1]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.19.0...v1.19.1
 [1.19.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.18.0...v1.19.0
 [1.18.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.17.0...v1.18.0
 [1.17.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.16.1...v1.17.0
