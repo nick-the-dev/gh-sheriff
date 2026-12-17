@@ -161,12 +161,17 @@ ISSUE = """id number title author{login ... on User{databaseId}} state stateReas
   ... on IssueFieldTextValue{value field{... on IssueFieldText{name}}}}}
  blockedBy(first:30){nodes{number state title}}
  comments(last:1){nodes{author{login __typename} body}}"""
+# A closing reference can be authoritative even when neither title has a task ID.
+CLOSURE = """ timelineItems(last:1,itemTypes:[CLOSED_EVENT]){nodes{... on ClosedEvent{closer{__typename
+ ... on PullRequest{number state isCrossRepository baseRefName repository{nameWithOwner} mergedAt mergeCommit{oid}}}}}}
+ closedByPullRequestsReferences(first:1,includeClosedPrs:true){totalCount}"""
 ISSUES_QUERY = ("query($owner:String!,$name:String!,$states:[IssueState!],$field:IssueOrderField!,$direction:OrderDirection!,$cursor:String,$filter:IssueFilters){"
                 "repository(owner:$owner,name:$name){issues(first:100,after:$cursor,states:$states,filterBy:$filter,orderBy:{field:$field,direction:$direction}){"
                 "pageInfo{hasNextPage endCursor} nodes{" + ISSUE + "}}}}")
-NUMBER_QUERY = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){" + ISSUE + "}}}"
-SEARCH_QUERY = "query($q:String!){search(query:$q,type:ISSUE,first:50){nodes{... on Issue{" + ISSUE + "}}}}"
-FRESH_QUERY = """query($id:ID!){node(id:$id){... on Issue{state issueFieldValues(first:20){nodes{__typename
+CLOSED_QUERY = ISSUES_QUERY.replace(ISSUE, ISSUE + CLOSURE)
+NUMBER_QUERY = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){" + ISSUE + CLOSURE + "}}}"
+SEARCH_QUERY = "query($q:String!){search(query:$q,type:ISSUE,first:50){nodes{... on Issue{" + ISSUE + CLOSURE + "}}}}"
+FRESH_QUERY = """query($id:ID!){node(id:$id){... on Issue{state stateReason updatedAt issueFieldValues(first:20){nodes{__typename
  ... on IssueFieldSingleSelectValue{name field{... on IssueFieldSingleSelect{name}}}
  ... on IssueFieldTextValue{value field{... on IssueFieldText{name}}}}}}}}"""
 
@@ -198,11 +203,14 @@ def to_item(node):
     match = ISSUE_TITLE_RE.match(title)
     kind = (node.get("issueType") or {}).get("name")
     labels = [label.get("name") for label in (node.get("labels") or {}).get("nodes") or []]
+    events = (node.get("timelineItems") or {}).get("nodes") or []
     return {"id": match.group(1) if match else None, "node": node["id"], "number": node["number"],
             "author": (node.get("author") or {}).get("login"), "author_id": (node.get("author") or {}).get("databaseId"),
             "title": title[len(match.group(0)):] if match else title, "open": node.get("state") == "OPEN",
             "reason": node.get("stateReason"), "url": node.get("url"), "created": node.get("createdAt") or "",
             "updated": node.get("updatedAt") or "", "closed": node.get("closedAt"), "type": kind, "labels": sorted(filter(None, labels)),
+            "closer": events[0].get("closer") if events and node.get("state") == "CLOSED" else None,
+            "linked_pr": node.get("state") == "CLOSED" and (node.get("closedByPullRequestsReferences") or {}).get("totalCount") != 0,
             "priority": next((level for level in PRIORITIES if "priority:" + level in labels), None),
             "decision": kind == "Decision" or DECISION_LABEL in labels, "needs_decision": NEEDS_DECISION_LABEL in labels,
             "asked": ASK_LABEL in labels, "stage": values.get(FIELDS["stage"]), "verify": values.get(FIELDS["verify"]),
@@ -222,7 +230,8 @@ def issues(state="OPEN", pages=MAX_PAGES, stage=None):
     variables = dict(names(), states=[state], field=field, direction=direction)
     if stage:
         variables["filter"] = {"issueFieldValues": [{"fieldName": FIELDS["stage"], "singleSelectOptionValue": stage}]}
-    return [to_item(node) for node in paged(ISSUES_QUERY, variables, lambda data: data["repository"]["issues"], pages)[1]]
+    query = CLOSED_QUERY if state == "CLOSED" else ISSUES_QUERY
+    return [to_item(node) for node in paged(query, variables, lambda data: data["repository"]["issues"], pages)[1]]
 
 
 def closed_matches(task):
@@ -282,6 +291,16 @@ def task_merges(task, branch):
     nodes = gql(TASK_PRS_QUERY, {"q": "repo:" + REPO + ' is:pr is:merged "' + task + '"'})["search"]["nodes"]
     return [{"number": pr["number"], "state": "MERGED", "merged_at": pr.get("mergedAt"), "commit": (pr.get("mergeCommit") or {}).get("oid")}
             for pr in nodes if pr and pr.get("number") and pr_task(pr) == task and not pr.get("isCrossRepository") and pr.get("baseRefName") == branch]
+
+
+def closing_merge(item, branch):
+    pr = item.get("closer") or {}
+    if (item["open"] or item.get("reason") != "COMPLETED" or pr.get("__typename") != "PullRequest"
+            or pr.get("state") != "MERGED" or pr.get("isCrossRepository") is not False
+            or (pr.get("repository") or {}).get("nameWithOwner", "").lower() != REPO.lower()
+            or not branch or pr.get("baseRefName") != branch or not pr.get("mergedAt")):
+        return None
+    return dict(number=pr["number"], state="MERGED", merged_at=pr["mergedAt"], commit=(pr.get("mergeCommit") or {}).get("oid"))
 
 
 def served_sha(url):
@@ -469,12 +488,36 @@ def unchanged(item):
     node = gql(FRESH_QUERY, {"id": item["node"]})["node"] or {}
     values = field_values(node)
     return (node.get("state") == ("OPEN" if item["open"] else "CLOSED")
+            and (item["open"] or (node.get("stateReason") == item["reason"] and node.get("updatedAt") == item["updated"]))
             and values.get(FIELDS["stage"]) == item["stage"] and values.get(FIELDS["verify"]) == item["verify"]
             and values.get(CLAIM_FIELD) == item.get("claimed_by") and values.get(FIELDS["next"]) == item.get("next"))
 
 
 def audited(item, since):
     return item["open"] or bool(since) and (item.get("closed") or "") >= since
+
+
+def closed_early(item):
+    return (not item["open"] and item["reason"] == "COMPLETED" and not item["decision"]
+            and item["stage"] in (None, "Candidate", "In progress"))
+
+
+def pending_checks():
+    since = variable("SHERIFF_WORK_STATE_SINCE")
+    if not since:
+        return []
+    return [row for row in issues("CLOSED", PAGES) if closed_early(row) and audited(row, since)]
+
+
+def tracked(item, since):
+    if item["decision"]:
+        return False
+    if item["open"]:
+        return bool(item["id"])
+    if item["reason"] != "COMPLETED":
+        return False
+    # Keep the existing adoption boundary for tasks without a Sheriff ID or Stage.
+    return bool((item["id"] and item["stage"]) or (audited(item, since) and item.get("closer")))
 
 
 def abandoned(item, prs):
@@ -488,15 +531,20 @@ def sync(apply, only=None, pages=PAGES):
         return {"skipped": "no issue fields " + ", ".join(known["missing"]) + " on this repository (gh sheriff update adds them)", "changes": []}
     if isinstance(known["remaining"], int) and known["remaining"] < RESERVE:
         return {"skipped": "only " + str(known["remaining"]) + " GraphQL points left this hour; a later run catches up", "changes": []}
+    since = variable("SHERIFF_WORK_STATE_SINCE")
     items = [item for item in issues("OPEN") + issues("CLOSED", pages)
-             if item["id"] and (item["open"] or (item["reason"] == "COMPLETED" and item["stage"])) and (not only or item["id"] == only)]
+             if tracked(item, since) and (not only or item["id"] == only or str(item["number"]) == only.lstrip("#"))]
     prs, branch = pull_requests(pages)
     released = release_check(branch)
-    since = variable("SHERIFF_WORK_STATE_SINCE")
     proofs = recorded([item for item in items if item["stage"] == "Verified" and not item["decision"] and audited(item, since)])
     changes = []
     for item in items:
         found = prs.get(item["id"], [])
+        native = closing_merge(item, branch)
+        if native:
+            found = found + [native]
+        elif not item["id"] or (not item["open"] and not item["stage"]):
+            continue
         back = unproven(item, found, released, proofs.get(item["node"])) if audited(item, since) else None
         target, why = back or derive(item, found, released), REVERT_WHY if back else None
         if not target and item["open"] and not item["decision"]:
@@ -514,13 +562,13 @@ def sync(apply, only=None, pages=PAGES):
             changes[-1]["skipped"] = "changed since it was read"
             continue
         if back:
-            comment(item, REVERT_NOTE.format(stage=target, task=item["id"], reopened="" if item["open"] else " and the issue reopened"))
+            comment(item, REVERT_NOTE.format(stage=target, task=item["id"] or item["number"], reopened="" if item["open"] else " and the issue reopened"))
         if target == "Verified":
             commit = latest_merge(item, found)["commit"]
             comment(item, "Verified by release: " + released(commit) + ". Verify by is \"Release only\", so no live check is owed.",
                     VERIFIED_MARK.format(commit))
         values = {"stage": target}
-        if target == "Candidate" and not item["verify"]:
+        if (target == "Candidate" or native) and not item["verify"]:
             values["verify"] = "Live check"
         set_fields(known, item, **values)
         if why == ABANDONED_WHY and item.get("claimed_by") and known.get("claim"):
@@ -539,7 +587,7 @@ def reverts(result):
 def sync_text(result):
     if result.get("skipped"):
         return result["skipped"]
-    lines = [("" if result["applied"] else "would move ") + "#" + str(change["number"]) + " " + change["id"] + ": " +
+    lines = [("" if result["applied"] else "would move ") + "#" + str(change["number"]) + " " + (change["id"] or "-") + ": " +
              str(change["from"] or "no stage") + " -> " + change["to"] + (" (" + change["why"] + ")" if change.get("why") else "") +
              (" (skipped: " + change["skipped"] + ")" if change.get("skipped") else "") for change in result["changes"]]
     if reverts(result):
@@ -914,6 +962,7 @@ def overview(items, busy=frozenset()):
 
 def render(view):
     sections = [("A person commented last: read it and reply", view["replies_waiting"]), ("Needs human", view["needs_you"]),
+                ("Closed before verification", view.get("pending_checks", [])),
                 ("Blocked", view["blocked"]), ("Ready: unclaimed, unblocked candidates without an open pull request", view["ready"])] + [(stage, view["stages"][stage]) for stage in STAGES] + [("No stage", view["no_stage"])]
     lines = []
     for heading, rows in sections:
@@ -960,7 +1009,7 @@ def own_tasks(view, person, shared):
         item["owner_id"] = owner
         return (owner or (None if shared else item.get("author_id"))) == person
 
-    for section in ("ready", "needs_you", "replies_waiting", "blocked", "no_stage"):
+    for section in ("ready", "needs_you", "replies_waiting", "blocked", "no_stage", "pending_checks"):
         if section in view:
             view[section] = [row for row in view[section] if eligible(row)]
     ready = {row["number"] for row in view["ready"]}
@@ -1001,17 +1050,25 @@ def worker_options(command):
 
 
 def verify_release(known, item, evidence, expected=None):
-    if item["stage"] != "Released":
+    manual = expected is None and closed_early(item) and not item.get("closer") and item.get("linked_pr") is False
+    if item["stage"] != "Released" and not manual:
         raise WorkError("#" + str(item["number"]) + " is at " + str(item["stage"]) + "; only released work can be verified")
     if len(evidence) < EVIDENCE_MIN:
         raise WorkError("the evidence must say what was exercised in production and what was observed")
     prs, branch = pull_requests()
     found = prs.get(item["id"], [])
     merges = {pr["number"]: pr for pr in [pr for pr in found if pr["state"] == "MERGED"] + task_merges(item["id"], branch)}
+    native = closing_merge(item, branch)
+    if native:
+        merges[native["number"]] = native
+    elif item.get("closer") and not merges:
+        raise WorkError("cannot confirm a released closing pull request in this repository")
     merge = latest_merge(item, list(merges.values()))
     every = pull_requests(MAX_PAGES)[0].get(item["id"], []) if not merge and item["id"] else []
     merge = merge or latest_merge(item, [pr for pr in every if pr["state"] == "MERGED"])
-    if not merge and every:
+    if manual and (found or merges or every or not unchanged(item)):
+        raise WorkError("the issue changed or has pull requests; check the task and its release before verifying")
+    if not merge and (every or item.get("linked_pr")):
         raise WorkError("#" + str(item["number"]) + " has pull requests but no merge known to be released, so there is nothing released to verify")
     if merge and not (merge["commit"] and release_check(branch)(merge["commit"])):
         raise WorkError("#" + str(item["number"]) + " has no merge into the default branch known to be released, so there is no released commit to verify")
@@ -1042,6 +1099,7 @@ def run(args):
     if command == "status":
         active = issues("OPEN")
         view = overview(active, set(pull_requests(merged=False)[0]))
+        view["pending_checks"] = pending_checks()
         # A closing reference can close the issue before production verification.
         # Include it in its stage only, never in the worker's ready or reply queues.
         seen = {row["number"] for row in active}
@@ -1143,7 +1201,7 @@ def add_commands(parser):
     reply.add_argument("--body-file", required=True, help="- reads standard input")
     synced = sub.add_parser("sync", parents=[common], help="move stages from pull request and release facts (what CI runs)")
     synced.add_argument("--apply", action="store_true", help="write the changes (default: only report them)")
-    synced.add_argument("--task", help="only this task id")
+    synced.add_argument("--task", help="only this task id or issue number")
     synced.add_argument("--pages", type=int, default=PAGES, help="pages of 100 recent merged pull requests and closed issues to read")
     cleared = sub.add_parser("board-status", parents=[common], help="backfill: set the board's built-in Status to each item's Stage where they differ")
     cleared.add_argument("--apply", action="store_true", help="write the changes (default: only report them)")
