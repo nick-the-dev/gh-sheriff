@@ -107,6 +107,9 @@ def configure(repo):
 def merge_protection(cfg, info):
     if cfg.get("autoMergeDocs"):
         require(info.get("allow_auto_merge") and info.get("allow_squash_merge"), "enable native auto-merge and squash merging")
+    if cfg.get("autoMergeCode"):
+        require(info.get("allow_squash_merge"), "enable squash merging")
+        require(not gate.bundling(work.variable("SHERIFF_MERGE_MODE")), "code auto-merge requires serial mode")
     rules = work.api(["repos/" + cfg["repo"] + "/rules/branches/" + cfg["base"]])
     groups = [r["parameters"] for r in rules if r["type"] == "required_status_checks"]
     checks = {(c["context"], str(c.get("integration_id"))) for group in groups for c in group["required_status_checks"]}
@@ -158,8 +161,14 @@ def install(args):
                only=args.only, check=check, normal=profile(args.model), smart=profile(args.smart) if args.smart else None,
                autoMergeDocs=args.auto_merge_docs, autoUpdate=args.auto_update, runtimeMode=args.runtime_mode, slots=args.slots,
                worker=old.get("worker") or secrets.token_hex(5), refs=args.refs)
-    if cfg["autoMergeDocs"] or cfg["autoUpdate"]:
-        require(args.login, "name the consenting --login with --auto-merge-docs or --auto-update")
+    require(not args.include_open_code or args.auto_merge_code, "--include-open-code requires --auto-merge-code")
+    if args.auto_merge_code:
+        require(all(re.fullmatch(r"(?:[\w-][\w.-]*/)*[\w-][\w.-]*/?", path) for path in args.auto_merge_code),
+                "use relative file names or directories ending in / without hidden components")
+        require(all(n > 0 for n in args.include_open_code), "expected positive PR numbers")
+        cfg.update(autoMergeCode=args.auto_merge_code, includeOpenCode=args.include_open_code)
+    if cfg["autoMergeDocs"] or cfg["autoUpdate"] or cfg.get("autoMergeCode"):
+        require(args.login, "name the consenting --login with automation options")
         cfg["ci"] = merge_protection(cfg, info)
     if cfg["autoUpdate"]:
         # Verify Git supports the tree comparison before permitting any remote updates.
@@ -171,6 +180,7 @@ def install(args):
     return dict(workflow=str(target), writer=cfg["login"], account=cfg["owner"], repo=cfg["repo"],
                 dry_run=args.dry_run, observe=cfg["observe"], accept_own=cfg["accept"], only=args.only,
                 auto_merge_docs=cfg["autoMergeDocs"], auto_update=cfg["autoUpdate"],
+                auto_merge_code=args.auto_merge_code, include_open_code=args.include_open_code,
                 normal=cfg["normal"], smart=cfg["smart"], slots=cfg["slots"], check=check)
 
 
@@ -289,6 +299,7 @@ def scan(cfg):
         if key:
             found.append(dict(number=item["number"], task=item["id"], url=item["url"], node=item["node"],
                               smart="model:smart" in item["labels"], autoMergeDocs=cfg.get("autoMergeDocs", False),
+                              autoMergeCode=cfg.get("autoMergeCode", []),
                               autoUpdate=cfg.get("autoUpdate", False), **key))
             if len(found) == cfg["slots"]:
                 break
@@ -400,6 +411,7 @@ def feedback(cfg, job, pr):
     require(checks["total_count"] <= 100, "too many checks")
     required = set(cfg.get("ci", ["check"]))
     failed_ci = 0
+    final = False
     failures, reviewed, passed = [], False, set()
     for c in checks["check_runs"]:
         if c["name"] == "Review" and c["app"]["slug"] == cfg["slug"]:
@@ -407,6 +419,7 @@ def feedback(cfg, job, pr):
                 continue
             reviewed = (c["conclusion"] == "success" and
                         c["external_id"] == plan.review_key(pr["baseRefOid"], job["version"], job["plan"]))
+            final = reviewed and ((c.get("output") or {}).get("title") or "").startswith("Sheriff review: clean (final, ")
             if c["conclusion"] == "failure":
                 marker = "sheriff-review sha=" + head
                 verdict = next((r["body"] for r in reversed(reviews) if gate.is_bot(r)
@@ -423,20 +436,28 @@ def feedback(cfg, job, pr):
             passed.add(c["name"])
     ci = required <= passed
     statuses = gate.gh_pages(f"repos/{{owner}}/{{repo}}/commits/{head}/statuses")
-    merge = next((s["state"] for s in statuses if s["context"] == gate.MERGE_CONTEXT and
-                  plan.bare((s.get("creator") or {}).get("login")) == cfg["slug"]), None)
+    merge = next((s for s in statuses if s["context"] == gate.MERGE_CONTEXT and
+                  plan.bare((s.get("creator") or {}).get("login")) == cfg["slug"]), {})
     threads = work.gql("""query($owner:String!,$name:String!,$number:Int!){
         repository(owner:$owner,name:$name){pullRequest(number:$number){
         reviewThreads(first:100){pageInfo{hasNextPage} nodes{isResolved}}}}}""",
                        dict(work.names(), number=number))["repository"]["pullRequest"]["reviewThreads"]
     unresolved = threads["pageInfo"]["hasNextPage"] or any(not t["isResolved"] for t in threads["nodes"])
     return dict(comments=comments, failures=failures, requested=gate.changes_requested(reviews),
-                unresolved=unresolved, gate=merge, reviewed=reviewed, ci=ci, onlyCiFailed=0 < failed_ci == len(failures))
+                unresolved=unresolved, gate=merge.get("state"), reviewed=reviewed, ci=ci,
+                final=final, override=(merge.get("description") or "").startswith("override:"),
+                onlyCiFailed=0 < failed_ci == len(failures))
 
 
 def doc_path(name):
     return (re.fullmatch(r"README\.md|docs/(?:[\w-]+/)*[\w-]+\.md", name)
             and Path(name).name.lower() not in ("agents.md", "claude.md", "gemini.md", "copilot-instructions.md"))
+
+
+def regular_change(meta):
+    old, new, _, _, status = meta.split()
+    return (int(new, 8) == (stat.S_IFREG | 0o644) and int(old[1:], 8) in (0, int(new, 8))
+            and status in ("A", "M"))
 
 
 def ordinary_docs(cfg, job, item, pr):
@@ -451,11 +472,58 @@ def ordinary_docs(cfg, job, item, pr):
     rows = git(job["path"], "diff", "--raw", "--no-renames", base, job["base"]).splitlines()
     for row in rows:
         meta, name = row.split("\t")
-        old, new, _, _, status = meta.split()
-        if (int(new, 8) != (stat.S_IFREG | 0o644) or int(old[1:], 8) not in (0, int(new, 8)) or status not in ("A", "M")
-                or not doc_path(name)):
+        if not regular_change(meta) or not doc_path(name):
             return False
     return bool(rows)
+
+
+def code_paths(cfg, job):
+    # A reinstall can revoke consent. Expanding it for a running task takes its explicit PR number.
+    paths = cfg.get("autoMergeCode") or []
+    if job.get("pr") in cfg.get("includeOpenCode", []):
+        return paths
+    return [p for p in paths if p in job.get("autoMergeCode", [])]
+
+
+def ordinary_code(cfg, job, item, pr, evidence):
+    paths = code_paths(cfg, job)
+    if (not paths or not job.get("pr") or job["smart"] or item["asked"] or item["author_id"] != cfg["owner"]
+            or item["priority"] not in ("P1", "P2", "P3") or item["verify"] not in ("Release only", "Live check")
+            or pr["mergeStateStatus"] != "CLEAN" or pr.get("mergeable") != "MERGEABLE"
+            or pr["reviewDecision"] == "REVIEW_REQUIRED" or not evidence["final"] or evidence["override"]):
+        return False
+    base = pr["baseRefOid"]
+    if git(job["path"], "merge-base", base, job["base"]) != base or git(job["path"], "status", "--porcelain"):
+        return False
+    # Use the entire immutable tree diff, not GitHub's truncated file list or the agent's report.
+    raw = git(job["path"], "diff", "--raw", "-z", "--no-renames", base, job["base"]).split("\0")
+    if raw[-1] or len(raw) % 2 != 1:
+        return False
+    code = False
+    for meta, name in zip(raw[::2], raw[1::2]):
+        if (not regular_change(meta)
+                or any(part.startswith(".") for part in name.split("/"))
+                or Path(name).name.lower() in ("agents.md", "claude.md", "gemini.md", "copilot-instructions.md", "codeowners")
+                or not any(name.startswith(p) if p.endswith("/") else name == p for p in paths)):
+            return False
+        code |= not name.lower().endswith((".md", ".mdx", ".rst"))
+    return code
+
+
+def batch_ahead(cfg, job):
+    # Give earlier, explicitly included PRs a chance to land before spending an update.
+    # This is scheduling only. Never treat another PR's state as authority to write.
+    batch = cfg.get("includeOpenCode", [])
+    if job["pr"] not in batch or job.get("docsWaits", 0) >= 3:
+        return None
+    before = batch[:batch.index(job["pr"])]
+    if not before:
+        return None
+    rows = gate.gh_json(["pr", "list", "--base", cfg["base"], "--author", cfg["login"], "--limit", "100",
+                         "--json", "number,isDraft,mergeable,mergeStateStatus,reviewDecision"])
+    return next((pr["number"] for pr in rows if pr["number"] in before and not pr["isDraft"]
+                 and pr["mergeable"] != "CONFLICTING" and pr["reviewDecision"] != "CHANGES_REQUESTED"
+                 and pr["mergeStateStatus"] in ("CLEAN", "BEHIND", "BLOCKED", "UNKNOWN")), None)
 
 
 def code_ahead(cfg, job):
@@ -511,6 +579,17 @@ def inspect(cfg, job):
                 return dict(action="wait")
             # The PR's baseRefOid can still refer to the old base after main advances.
             ref = work.api([f"repos/{cfg['repo']}/git/ref/heads/{cfg['base']}"])
+            if cfg.get("autoMergeCode"):
+                # Avoid spending the whole queue's review budget on the same base. One worker
+                # slot serializes updates. A stalled sibling can delay others for at most 30 min.
+                turn = HERE / "last-update.json"
+                if turn.exists():
+                    recent = json.loads(turn.read_text())
+                    if recent["base"] == ref["object"]["sha"] and recent["until"] > time.time() and recent["pr"] != job["pr"]:
+                        return dict(action="wait", updating=recent["pr"])
+                ahead = batch_ahead(cfg, job)
+                if ahead:
+                    return dict(action="wait", ahead=ahead)
             return dict(action="update", target=ref["object"]["sha"])
         ready = (evidence["gate"] == "success" and evidence["ci"] and evidence["reviewed"]
                  and not evidence["unresolved"] and not evidence["requested"] and pr["reviewDecision"] != "CHANGES_REQUESTED")
@@ -519,6 +598,11 @@ def inspect(cfg, job):
             if ahead:
                 return dict(action="wait", ahead=ahead)
             return dict(action="merge")
+        if ready and ordinary_code(cfg, job, item, pr, evidence):
+            ahead = batch_ahead(cfg, job)
+            if ahead:
+                return dict(action="wait", ahead=ahead)
+            return dict(action="merge", code=True, base=pr["baseRefOid"])
         return dict(action="wait", ready=ready, checks=evidence)
     evidence["answer"] = answer
     actionable = [job["base"], answer, evidence.get("comments"), evidence.get("failures")]
@@ -538,7 +622,7 @@ def refresh(cfg, job, info, target):
     path = check_path(cfg, job)
     require(not git(path, "status", "--porcelain"), "worktree has local edits")
     state = inspect(cfg, job)
-    if state["action"] in ("stop", "help"):
+    if state["action"] in ("stop", "help") or state.get("ahead") or state.get("updating"):
         return state
     if state.get("action") != "update" or state["target"] != target:
         return dict(action="help", reason="Branch update eligibility changed. Check the PR before retrying.")
@@ -559,17 +643,37 @@ def refresh(cfg, job, info, target):
     check_path(cfg, job)
     require(git(path, "rev-parse", "HEAD") == old and not git(path, "status", "--porcelain"), "local branch changed")
     git(path, "merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", head)
+    if code_paths(cfg, job):
+        write(HERE / "last-update.json", json.dumps(dict(base=target, pr=job["pr"], until=time.time() + 1800)))
     return dict(action="published", job=updated)
 
 
-def merge_docs(cfg, job, info):
+def squash(cfg, job, base):
+    # A conditional, synchronous squash. Never leave a request armed for a future head.
+    ref = work.api([f"repos/{cfg['repo']}/git/ref/heads/{cfg['base']}"])
+    if ref["object"]["sha"] != base:
+        return dict(action="wait")
+    result = work.api([f"repos/{cfg['repo']}/pulls/{job['pr']}/merge", "-X", "PUT",
+                       "-f", "sha=" + job["base"], "-f", "merge_method=squash"])
+    require(result and result.get("merged") and work.SHA_RE.fullmatch(result.get("sha") or ""),
+            "confirm the conditional merge before resuming")
+    return dict(action="stop", reason="MERGED", commit=result["sha"])
+
+
+def merge(cfg, job, info):
     # This is a separate, non-retrying workflow step. Never authorize a future push.
-    require(cfg.get("autoMergeDocs") and job.get("autoMergeDocs"), "auto-merge disabled")
+    require((cfg.get("autoMergeDocs") and job.get("autoMergeDocs")) or code_paths(cfg, job), "auto-merge disabled")
     require(merge_protection(cfg, info) == cfg["ci"], "required CI changed, repeat worker installation")
     state = inspect(cfg, job)
-    if state["action"] == "stop" or state.get("ahead"):
+    if state["action"] == "stop" or state.get("ahead") or state.get("updating"):
         return state
     require(state["action"] == "merge", "merge eligibility changed")
+    if state.get("code"):
+        checks = gate.gh_json(["pr", "checks", str(job["pr"]), "--required", "--json", "name,state"])
+        required = set(cfg["ci"]) | {"Review", gate.MERGE_CONTEXT}
+        require(required <= {c["name"] for c in checks} and all(c["state"] == "SUCCESS" for c in checks),
+                "required checks changed or incomplete")
+        return squash(cfg, job, state["base"])
     command = ["pr", "merge", str(job["pr"]), "--repo", cfg["repo"]]
     gate.gh(command + ["--auto", "--squash", "--match-head-commit", job["base"]])
     current = work.api([f"repos/{cfg['repo']}/pulls/{job['pr']}"])
@@ -716,7 +820,10 @@ def run(op, payload):
         except (Error, gate.GateError, plan.PlanError, subprocess.TimeoutExpired) as exc:
             return dict(action="help", reason="Check the PR and local branch before retrying. " + str(exc)[:180])
     if op == "merge":
-        return merge_docs(cfg, job, info)
+        try:
+            return merge(cfg, job, info)
+        except (Error, gate.GateError, plan.PlanError, subprocess.TimeoutExpired) as exc:
+            return dict(action="help", reason="Confirm the PR and merge result before retrying. " + str(exc)[:180])
     if op == "clear":
         state = inspect(cfg, job)
         require(state.get("key") == payload["key"] and state["evidence"]["answer"], "no current answer")
@@ -741,6 +848,10 @@ def main():
     add.add_argument("--login", help="expected personal GitHub login")
     add.add_argument("--accept-own", action="store_true", help="allow claims to accept your own issues and future AI costs")
     add.add_argument("--auto-merge-docs", action="store_true", help="opt in to native auto-merge of protected release-only documentation")
+    add.add_argument("--auto-merge-code", metavar="PATH", action="append", default=[],
+                     help="allow protected code merges for an exact file or directory ending in / (repeatable)")
+    add.add_argument("--include-open-code", metavar="PR", type=int, nargs="+", default=[],
+                     help="also allow these existing worker PR numbers under the same code policy")
     add.add_argument("--auto-update", action="store_true", help="update new worker PRs from the protected base at most twice")
     add.add_argument("--only", type=int, help="restrict the pilot to this issue number")
     add.add_argument("--check", help="test program with arguments, run without a shell in the task worktree")

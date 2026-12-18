@@ -548,6 +548,37 @@ inspection. Check GitHub after interrupted writes. Reinstall without `--auto-mer
 requests. Inspect any in-flight merge before changing ownership. Production verification is a
 [separate step](#following-up-on-live-checks).
 
+#### Optional automatic code merges
+
+Starting with v1.20.0, a personal worker can merge code inside paths you choose. Use an exact
+file name or a directory with a trailing slash. Repeat your other installation options.
+
+```sh
+gh sheriff workers install --login alex --check 'make check' --auto-update \
+  --auto-merge-code src/ --auto-merge-code tests/ --dry-run
+```
+
+Check the writer, paths and required checks, then repeat without `--dry-run`. By default this
+applies to new tasks only. To include existing PRs from this worker, add their numbers in preferred
+order, for example `--include-open-code 12 17`. All ownership, review and path checks still apply.
+Listing a PR cannot adopt a branch or transfer a claim. Reinstall without both code options to revoke
+permission. Keep any documentation and branch update options you still want.
+
+The worker requires serial mode, strict branch protection, no writer bypass, resolved conversations
+and pinned CI and Sheriff checks. The issue must be your own accepted P1, P2 or P3 task on the
+ordinary route, marked **Release only** or **Live check**. The complete diff must stay in scope and
+include code. Hidden paths, agent instructions, CODEOWNERS, deletions, renames, executable files
+and symlinks require supervision. Documentation-only changes follow the separate rule above.
+
+Before writing, Sheriff rechecks the task, plan, claim, PR, clean worktree, final review for this
+head and base, every required check and the merge gate. An overridden gate cannot qualify. The
+worker asks GitHub to squash the exact commit once. It leaves no pending auto-merge request.
+If a write is interrupted, inspect the PR before retrying. A live check still needs separate evidence.
+
+Earlier PRs in an existing batch get up to three five-minute waits to go first. With one coding slot,
+a successful automatic branch update gives its checks up to 30 minutes before another branch updates
+against the same base. A new base ends that wait immediately. The two-update limit still applies.
+
 ### Scheduled prompt for shared workers
 
 Start with one scheduled worker on a machine you keep online. T3 Code starts the coding agent. Sheriff runs planning
