@@ -620,6 +620,21 @@ class Workspace(unittest.TestCase):
         self.assertIn('Error "http[:]//localhost:4173 is already used". Tried `BASE_URL=http[:]//127.0.0.1:4174`.', body)
         self.assertNotIn("://", body)
 
+    def test_only_one_incidental_reference_in_prose_can_be_rendered(self):
+        prose = "Verified rollback through the existing #314 checks with no duplicate records."
+        for report in (prose, "Compared with issue #314.", "Reused the tests from #314"):
+            self.assertEqual(w.pr_body(job, {"report": report}), report.replace("#314", "No. 314")
+                             + "\n\nThe configured local project checks passed on the submitted tree.\n\nCloses #4")
+        for bad in ("Closes #314", "Fix #314", "fIXeD #314", "Resolves: #314", "Closed issue #314.",
+                    "Resolve\n#314", "owner/repo#314", "owner/repo #314", "#314", "See #4", "See #0314",
+                    "See #314a", "See #314.5", "See #314/1", "See #314 and #315", "See [#314](path)",
+                    "http://127.0.0.1:8000 #314", "See #314 https://example.org", "See #314 @alice",
+                    "See #314 /sheriff plan", "See #314 <!-- hidden -->", "See #314 " + "x" * 2991,
+                    "See #314 " + "x" * 3000):
+            with self.subTest(bad=bad[:35]), self.assertRaises(w.Error) as caught:
+                w.pr_body(job, {"report": bad})
+            self.assertNotIn(bad, str(caught.exception))
+
     def test_publication_waits_for_the_exact_head_and_closing_link(self):
         ref = dict(repository=dict(owner=dict(login="o"), name="r"), number=4)
         pr = dict(number=5, state="OPEN", headRefOid="new", author={"login": "alice"}, baseRefName="trunk",
@@ -652,24 +667,48 @@ class Workspace(unittest.TestCase):
             (path / "new").write_text("ok")
             tree = w.test(settings, active, ["new"])["tree"]
             pr = []
+            saved = dict(report="Verified rollback through the existing #314 checks with no duplicate records.",
+                         answers=[{"revision": "draft-review", "answer": "Do not post this."}])
+            row = dict(item, title="Test", type="Bug", claimed_by=w.holder(settings, active))
             def create(command):
                 head = w.remote_head(settings, active)
                 self.assertEqual(head, w.git(path, "rev-parse", "HEAD"))
                 self.assertEqual(command[command.index("--title") + 1], "fix: Test (ABC)")
+                self.assertEqual(command[command.index("--body") + 1], saved["report"].replace("#314", "No. 314")
+                                 + "\n\nThe configured local project checks passed on the submitted tree.\n\nCloses #4")
+                self.assertEqual(w.git(path, "rev-parse", "HEAD^{tree}"), tree)
                 self.assertEqual(w.git(path, "log", "-1", "--format=%s"), "fix: Test (ABC)")
                 pr.append(dict(number=5, url="url", headRefOid=head, state="OPEN"))
                 raise gate.GateError("connection dropped after create")
             def attempt():
-                # The agent may answer an informal draft note before there are any PR comments.
-                answers = [{"revision": "draft-review", "answer": "Do not post this."}]
-                return w.publish(settings, active, {"answers": answers, "report": "Tested the example."}, {}, tree)
-            with patch.object(w, "remote", return_value=remote), patch.object(w, "fresh", return_value=(dict(item, title="Test", type="Bug"), issue)), \
+                return w.publish(settings, active, saved, {}, tree)
+            with patch.object(w, "remote", return_value=remote), patch.object(w.work, "lookup", return_value=row) as lookup, \
+                    patch.object(w, "read_issue", return_value=issue), \
                     patch.object(w.work, "schema", return_value={"missing": []}), patch.object(w.work, "claim") as claim, \
                     patch.object(w.work, "pull_requests", return_value=({}, None)), patch.object(w, "pull", side_effect=lambda *a, **k: next(iter(pr), None)), \
                     patch.object(gate, "gh", side_effect=create) as post:
+                for change in (dict(asked=True), dict(claimed_by="another"), dict(needs_decision=True)):
+                    with patch.dict(row, change), self.assertRaises(w.Error):
+                        attempt()
+                self.assertEqual(w.git(path, "rev-parse", "HEAD"), active["base"])
+                # The push succeeded but a hold arrived before PR creation.
+                lookup.side_effect = [row, row, dict(row, asked=True)]
+                with self.assertRaisesRegex(w.Error, "decision"):
+                    attempt()
+                lookup.side_effect = None
+                head = w.git(path, "rev-parse", "HEAD")
+                self.assertEqual(w.remote_head(settings, active), head)
+                post.assert_not_called()
+                with patch.object(w, "remote_head", return_value="other"), self.assertRaisesRegex(w.Error, "remote head"):
+                    attempt()
+                (path / "new").write_text("changed after testing")
+                with self.assertRaisesRegex(w.Error, "untested"):
+                    attempt()
+                (path / "new").write_text("ok")
                 with self.assertRaises(gate.GateError):
                     attempt()
                 self.assertEqual(attempt()["pr"], 5)
+                self.assertIn("#314", saved["report"])
                 self.assertEqual(w.git(path, "rev-list", "--count", "HEAD"), "2")
                 self.assertEqual(claim.call_count, 1)
                 post.assert_called_once()

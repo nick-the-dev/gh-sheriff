@@ -710,11 +710,22 @@ def pr_title(job, item):
 
 def pr_body(job, result):
     report = result.get("report", "").strip()
+    require(report and len(report) <= 3000, "verification report must contain 1 to 3000 characters")
+    if re.search(r"#\d", report):
+        # A paused publication replays the saved report. Render only a single bare
+        # number after a prose word, never a directive, qualified link or task link.
+        ref = re.search(r"(?<!\S)[a-zA-Z]+[ \t]+#([1-9][0-9]{0,9})(?=[.,;:!?]?(?:\s|$))", report)
+        require(ref and report.count("#") == 1 and ref[1] != str(job["number"])
+                and not re.search(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b[^\n.!?]*#"
+                                  r"|://|<!--|<[/!a-z]|\]\(", report, re.I),
+                "verification report has an unsafe or ambiguous issue reference. Review it before retrying")
+        report = report.replace("#", "No. ")
     # Keep the protocol in local test evidence without linking to a reader's machine.
     report = re.sub(r"""(^|[\s"'=`])(https?)://(localhost|127\.0\.0\.1):([0-9]{1,5})(?=$|[\s"'`])""",
                     r"\1\2[:]//\3:\4", report, flags=re.I)
-    require(report and len(report) <= 3000 and not re.search(
-        r"<!--|@|#\d|https?://|/sheriff\b(?!\.md\b)", report, re.I), "provide a short verification report without links or mentions")
+    require(len(report) <= 3000, "rendered verification report exceeds 3000 characters")
+    require(not re.search(r"<!--|@|#\d|https?://|/sheriff\b(?!\.md\b)", report, re.I),
+            "verification report contains a link, mention, command or hidden comment. Review it before retrying")
     return (report + "\n\nThe configured local project checks passed on the submitted tree."
             + "\n\nCloses #" + str(job["number"]))
 
@@ -749,7 +760,8 @@ def publish(cfg, job, result, evidence, tested):
             work.claim(work.require(work.schema()), item, holder(cfg, job))
             git(path, "push", remote(cfg), head + ":refs/heads/" + branch(job), authenticated=True)
     if not pr:
-        fresh(cfg, job)
+        item, _ = fresh(cfg, job)
+        require(not item["asked"], "still waiting for a decision")
         require(not work.pull_requests(merged=False)[0].get(job["task"]) and remote_head(cfg, job) == head, "recheck branch and linked PRs")
         gate.gh(["pr", "create", "--base", cfg["base"], "--head", branch(job), "--title", title, "--body", body])
     pr = pull(cfg, job, expected=head)
