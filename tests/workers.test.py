@@ -483,6 +483,11 @@ class Workspace(unittest.TestCase):
             with patch.object(w, "controls", return_value=(item, issue, None)), self.assertRaises(w.Error):
                 w.publish(settings, active, {}, {}, result["tree"])
 
+    def test_worker_title_uses_only_known_issue_types(self):
+        for kind, prefix in (("Bug", "fix"), ("Feature", "feat"), ("Task", "chore"), ("Custom", "chore"), (None, "chore")):
+            row = dict(title="x" * 170, type=kind)
+            self.assertEqual(w.pr_title(job, row), prefix + ": " + "x" * 150 + " (ABC)")
+
     def test_pr_reports_real_checks_and_links_only_the_task(self):
         evidence = "Checked docs/sheriff.md against the released CLI with gh sheriff workers install --help."
         body = w.pr_body(job, {"report": evidence})
@@ -535,13 +540,15 @@ class Workspace(unittest.TestCase):
             def create(command):
                 head = w.remote_head(settings, active)
                 self.assertEqual(head, w.git(path, "rev-parse", "HEAD"))
+                self.assertEqual(command[command.index("--title") + 1], "fix: Test (ABC)")
+                self.assertEqual(w.git(path, "log", "-1", "--format=%s"), "fix: Test (ABC)")
                 pr.append(dict(number=5, url="url", headRefOid=head, state="OPEN"))
                 raise gate.GateError("connection dropped after create")
             def attempt():
                 # The agent may answer an informal draft note before there are any PR comments.
                 answers = [{"revision": "draft-review", "answer": "Do not post this."}]
                 return w.publish(settings, active, {"answers": answers, "report": "Tested the example."}, {}, tree)
-            with patch.object(w, "remote", return_value=remote), patch.object(w, "fresh", return_value=(dict(item, title="ABC: Test"), issue)), \
+            with patch.object(w, "remote", return_value=remote), patch.object(w, "fresh", return_value=(dict(item, title="Test", type="Bug"), issue)), \
                     patch.object(w.work, "schema", return_value={"missing": []}), patch.object(w.work, "claim") as claim, \
                     patch.object(w.work, "pull_requests", return_value=({}, None)), patch.object(w, "pull", side_effect=lambda *a, **k: next(iter(pr), None)), \
                     patch.object(gate, "gh", side_effect=create) as post:

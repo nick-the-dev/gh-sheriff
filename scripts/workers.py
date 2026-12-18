@@ -599,6 +599,11 @@ def ask(cfg, job, question):
     return work.ask(item, worker_message(question) + "\n\n" + question_tag(job), [cfg["login"]], False)
 
 
+def pr_title(job, item):
+    prefix = {"Bug": "fix", "Feature": "feat"}.get(item.get("type"), "chore")
+    return prefix + ": " + item["title"][:150] + " (" + job["task"] + ")"
+
+
 def pr_body(job, result):
     report = result.get("report", "").strip()
     # Keep the protocol in local test evidence without linking to a reader's machine.
@@ -625,7 +630,7 @@ def publish(cfg, job, result, evidence, tested):
     body = None if pr else pr_body(job, result)
     changed = tested != git(path, "rev-parse", job["base"] + "^{tree}")
     require(changed or pr, "no initial change to publish")
-    title = "chore: " + item["title"][:150] + " (" + job["task"] + ")"
+    title = pr_title(job, item)
     if changed:
         require(not git(path, "diff", "--name-only", job["base"], tested, "--", ".github/workflows"), "workflow edits need supervision")
         if head == job["base"]:
