@@ -478,6 +478,22 @@ isolates changes but cannot sandbox an agent with access to your host.
   older definition outside the workflow directory only after draining it. Reinstalling the same definition
   preserves the worker ID and existing runs.
 
+#### Resuming a paused publication
+
+If a v1.20.0 run passed its checks and paused at `publish` because its saved report cited an earlier
+issue, v1.20.1 can render one incidental number in ordinary prose. For example, “the existing #314
+checks” becomes “the existing No. 314 checks”. Only Sheriff adds the closing link. Authors should
+still omit references. Ambiguous numbers, closing instructions and links require supervision.
+
+1. Use `t3 workflow show RUN_ID` to confirm the paused step and successful test. Check the claim,
+   pending decisions, tested worktree, branch and any existing PR. Keep the edits and the original run.
+2. Run `gh extension upgrade sheriff` and repeat the original `gh sheriff workers install` command
+   from the same checkout with **all** the same options. Preview with `--dry-run` first. The v1.20.1
+   helper refresh uses the same workflow definition as v1.20.0. Stop if the definition differs.
+3. Use `t3 workflow resume RUN_ID` once. T3 retries the failed step with the saved result and tree.
+   Confirm one PR with the expected head, verification evidence and one closing link. If publication
+   still pauses, inspect the reason privately. Leave the journal intact and avoid a second coding run.
+
 #### Optional branch updates
 
 Starting with v1.17.0, a contributor can let their personal T3 worker bring a stale PR up to date.
