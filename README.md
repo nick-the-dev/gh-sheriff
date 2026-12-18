@@ -131,6 +131,9 @@ The reviewer reads project rules from a separate checkout of the default branch,
 If a teammate added a test there, its absence from an older PR alone cannot establish that the PR deleted it.
 A change that would break that test when combined can still block the PR as an integration finding.
 The reviewer sees both revisions and a flag when Sheriff truncates the patch.
+Sheriff asks reviewers to check each file and line against the reviewed commit, cite deletions from the old
+side of the patch and label references to the default branch separately. If a line number is uncertain,
+the reviewer should quote the available evidence and keep the finding.
 
 Each pull request gets 3 cheap and 3 smart reviews. After the cheap ones, the smart model reviews alone; after the smart
 ones, `Review` blocks until an admin, a maintainer or a login in `SHERIFF_UNLOCK_AUTHORS` (never the pull request's
