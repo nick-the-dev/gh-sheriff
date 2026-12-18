@@ -548,6 +548,7 @@ class ComparisonTests(unittest.TestCase):
         self.rules, self.pr, self.out = root / "base", root / "pr", root / "review"
         review.run(["git", "init", "-b", "trunk", str(self.rules)])
         (self.rules / "calc.py").write_text("def add(a, b): return a + b\n")
+        (self.rules / "c.txt").write_text("".join(f"row {i}\n" for i in range(1, 121)))
         self.base = self.commit(self.rules)
         review.run(["git", "clone", str(self.rules), str(self.pr)])
         (self.pr / "calc.py").write_text("def add(a, b): return a + b\ndef subtract(a, b): return a - b\n")
@@ -593,6 +594,25 @@ class ComparisonTests(unittest.TestCase):
         self.assertNotIn("multiply", patch)
         self.assertIn("add(1, 1)", (self.rules / "test_calc.py").read_text())
         self.assertFalse((self.pr / "test_calc.py").exists())
+
+    def test_patch_positions_can_be_out_of_range_or_point_to_unrelated_lines(self):
+        (self.pr / "a.txt").write_text("earlier file\n")
+        (self.pr / "b.txt").write_text("first\nsecond\nwrong value\n")
+        path = self.pr / "c.txt"
+        path.write_text(path.read_text().replace("row 2\n", "").replace("row 100\n", "wrong total\n"))
+        self.head = self.commit(self.pr)
+        _, patch = self.prepare()
+        lines = patch.splitlines()
+        short = (self.pr / "b.txt").read_text().splitlines()
+        self.assertEqual(short[2], "wrong value")
+        self.assertGreater(lines.index("+wrong value") + 1, len(short))
+
+        # A deletion in the first hunk moves old line 100 to head line 99.
+        between = lines[lines.index("-row 2"):lines.index("-row 100")]
+        self.assertTrue(any(line.startswith("@@ ") for line in between))
+        head_lines = path.read_text().splitlines()
+        self.assertEqual(head_lines[98], "wrong total")
+        self.assertNotEqual(head_lines[lines.index("+wrong total")], "wrong total")
 
     def test_truncation_and_unchanged_rules_are_independent(self):
         with mock.patch.object(review, "DIFF_LIMIT", 24):
@@ -750,6 +770,13 @@ class EditedPlanTests(unittest.TestCase):
 
 
 class PromptTests(unittest.TestCase):
+    def test_review_citations_use_file_lines_or_explicit_evidence(self):
+        text = " ".join((ROOT / "prompts/review.md").read_text().split())
+        for term in ("Never use a line number from `review/diff.patch`", "check the cited text in `pr/`",
+                     "old path and line at `base_sha`", "`base/` citations with `rules_sha`",
+                     "quote the available evidence", "Keep the finding"):
+            self.assertIn(term, text)
+
     def test_the_review_prompt_distinguishes_patch_evidence_from_integration_risk(self):
         text = " ".join((ROOT / "prompts/review.md").read_text().split())
         for term in ("base_sha", "head", "rules_sha", "rules_at_merge_base", "diff_truncated",

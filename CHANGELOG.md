@@ -7,6 +7,14 @@ release is made.
 
 ## [Unreleased]
 
+## [1.20.3] - 2026-12-18
+
+### Fixed
+
+- Sheriff asks reviewers to verify file lines against the correct commit. A position in the combined
+  patch can point to unrelated code. When the exact line is uncertain, reviewers should keep the
+  finding and quote the available evidence.
+
 ## [1.20.2] - 2026-12-18
 
 ### Fixed
@@ -596,7 +604,8 @@ First versioned release. Sheriff is in beta: behaviour, settings and messages ca
   a person set is never changed.
 - Plans and reviews are written in plain language.
 
-[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.20.2...HEAD
+[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.20.3...HEAD
+[1.20.3]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.20.2...v1.20.3
 [1.20.2]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.20.1...v1.20.2
 [1.20.1]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.20.0...v1.20.1
 [1.20.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.19.8...v1.20.0
