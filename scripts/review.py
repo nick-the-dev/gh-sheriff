@@ -112,14 +112,18 @@ def prepare(number, checkout, out, default_branch, head, base_sha, plan_issue=0,
         current = issue and planner.current_plan(issue["comments"], app)
         if not current or current["version"] != plan_version or current["id"] != plan_id:
             return output(skip="plan moved", pr=number, head=head, base=base_sha)
+    # The action checks out base/ separately, possibly after pr/ fetched the default branch.
+    rules_sha = run(["git", "rev-parse", "HEAD"], cwd=pathlib.Path(checkout).with_name("base")).strip()
     view = gh_json(["pr", "view", str(number), "--json", "title,body,url"])
-    diff = run(["git", "diff", "--no-color", "--stat", "--patch", base_sha + "..HEAD"], cwd=checkout)
+    diff = run(["git", "diff", "--no-color", "--stat", "--patch", base_sha + ".." + head], cwd=checkout)
     out.mkdir(parents=True, exist_ok=True)
     truncated = len(diff) > DIFF_LIMIT
     if current:
         (out / "plan.md").write_text(current["body"])
     (out / "diff.patch").write_text(diff[:DIFF_LIMIT] + ("\n[diff truncated by Sheriff]\n" if truncated else ""))
     (out / "pr.json").write_text(json.dumps({"number": number, "url": view.get("url"), "base": default_branch, "base_sha": base_sha, "head": head,
+                                             "rules_sha": rules_sha, "rules_at_merge_base": rules_sha == base_sha,
+                                             "diff_truncated": truncated,
                                              "title": str(view.get("title") or "")[:300],
                                              "body": str(view.get("body") or "")[:BODY_LIMIT]}, indent=2))
     return output(skip="", pr=number, head=head, base=base_sha)

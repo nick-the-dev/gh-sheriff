@@ -126,6 +126,12 @@ Docs-only means every changed file is added or modified `.md`, `.mdx` or `.rst`,
 (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `copilot-instructions.md`) and none is under `.github/`, `.sheriff/`, `.claude/`
 or `.cursor/`. Draft pull requests and pull requests into other branches than the default are not reviewed.
 
+Sheriff identifies PR changes from the patch between the common ancestor and the reviewed commit.
+The reviewer reads project rules from a separate checkout of the default branch, which may have advanced.
+If a teammate added a test there, its absence from an older PR alone cannot establish that the PR deleted it.
+A change that would break that test when combined can still block the PR as an integration finding.
+The reviewer sees both revisions and a flag when Sheriff truncates the patch.
+
 Each pull request gets 3 cheap and 3 smart reviews. After the cheap ones, the smart model reviews alone; after the smart
 ones, `Review` blocks until an admin, a maintainer or a login in `SHERIFF_UNLOCK_AUTHORS` (never the pull request's
 author) comments `/sheriff review`, which allows one more smart review. It runs on the next push, or at once with
