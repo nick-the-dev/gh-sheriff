@@ -7,6 +7,17 @@ release is made.
 
 ## [Unreleased]
 
+## [1.19.8] - 2026-12-18
+
+### Fixed
+
+- Personal workers now use the GitHub issue type when naming commits and new pull requests.
+  Bugs get `fix:` and features get `feat:`. All other issues keep `chore:`.
+
+### Upgrading
+
+- Reinstall the personal worker with its existing options to refresh the local scripts.
+
 ## [1.19.7] - 2026-12-17
 
 ### Fixed
@@ -547,7 +558,8 @@ First versioned release. Sheriff is in beta: behaviour, settings and messages ca
   a person set is never changed.
 - Plans and reviews are written in plain language.
 
-[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.19.7...HEAD
+[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.19.8...HEAD
+[1.19.8]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.19.7...v1.19.8
 [1.19.7]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.19.6...v1.19.7
 [1.19.6]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.19.5...v1.19.6
 [1.19.5]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.19.4...v1.19.5
