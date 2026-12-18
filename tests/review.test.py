@@ -540,6 +540,70 @@ class PrepareTests(unittest.TestCase):
             self.assertFalse(review.reviewed(HEAD, BASE, "gate"))
 
 
+class ComparisonTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = pathlib.Path(temp.name)
+        self.rules, self.pr, self.out = root / "base", root / "pr", root / "review"
+        review.run(["git", "init", "-b", "trunk", str(self.rules)])
+        (self.rules / "calc.py").write_text("def add(a, b): return a + b\n")
+        self.base = self.commit(self.rules)
+        review.run(["git", "clone", str(self.rules), str(self.pr)])
+        (self.pr / "calc.py").write_text("def add(a, b): return a + b\ndef subtract(a, b): return a - b\n")
+        self.head = self.commit(self.pr)
+
+    def commit(self, path):
+        review.run(["git", "add", "."], cwd=path)
+        review.run(["git", "-c", "user.name=Test", "-c", "user.email=t@example.org", "commit", "-m", "fixture"], cwd=path)
+        return review.run(["git", "rev-parse", "HEAD"], cwd=path).strip()
+
+    def advance_default(self):
+        # The rules checkout can advance even after the PR checkout fetched origin/trunk.
+        (self.rules / "calc.py").write_text("def add(a, b): return a + b\ndef multiply(a, b): return a * b\n")
+        (self.rules / "test_calc.py").write_text("from calc import add, multiply\nassert multiply(add(1, 1), 3) == 6\n")
+        (self.rules / "AGENTS.md").write_text("Check arithmetic.\n")
+        return self.commit(self.rules)
+
+    def prepare(self):
+        with mock.patch.object(review, "gh_json", return_value={}), mock.patch.object(review, "output") as output:
+            review.prepare(7, self.pr, self.out, "trunk", self.head, self.base)
+        output.assert_called_once_with(skip="", pr=7, head=self.head, base=self.base)
+        return json.loads((self.out / "pr.json").read_text()), (self.out / "diff.patch").read_text()
+
+    def test_default_only_additions_are_not_deletions_in_the_pr(self):
+        rules_sha = self.advance_default()
+        data, patch = self.prepare()
+        self.assertIn("+def subtract", patch)
+        self.assertNotIn("multiply", patch)
+        self.assertNotIn("test_calc.py", patch)
+        self.assertIn("multiply", (self.rules / "calc.py").read_text())
+        self.assertNotIn("multiply", (self.pr / "calc.py").read_text())
+        self.assertEqual((self.rules / "AGENTS.md").read_text(), "Check arithmetic.\n")
+        self.assertEqual((data["base_sha"], data["head"], data["rules_sha"]), (self.base, self.head, rules_sha))
+        self.assertFalse(data["rules_at_merge_base"])
+        self.assertFalse(data["diff_truncated"])
+
+    def test_actual_deletion_is_visible_even_with_new_rules(self):
+        self.advance_default()
+        (self.pr / "calc.py").write_text("def subtract(a, b): return a - b\n")
+        self.head = self.commit(self.pr)
+        _, patch = self.prepare()
+        self.assertIn("-def add", patch)
+        self.assertNotIn("multiply", patch)
+        self.assertIn("add(1, 1)", (self.rules / "test_calc.py").read_text())
+        self.assertFalse((self.pr / "test_calc.py").exists())
+
+    def test_truncation_and_unchanged_rules_are_independent(self):
+        with mock.patch.object(review, "DIFF_LIMIT", 24):
+            data, patch = self.prepare()
+        self.assertTrue(data["diff_truncated"])
+        self.assertNotIn("subtract", patch)
+        self.assertTrue(patch.endswith("\n[diff truncated by Sheriff]\n"))
+        self.assertEqual(data["rules_sha"], self.base)
+        self.assertTrue(data["rules_at_merge_base"])
+
+
 class PostTests(unittest.TestCase):
     def write(self, record):
         path = os.path.join(tempfile.mkdtemp(), "verdict.json")
@@ -686,6 +750,13 @@ class EditedPlanTests(unittest.TestCase):
 
 
 class PromptTests(unittest.TestCase):
+    def test_the_review_prompt_distinguishes_patch_evidence_from_integration_risk(self):
+        text = " ".join((ROOT / "prompts/review.md").read_text().split())
+        for term in ("base_sha", "head", "rules_sha", "rules_at_merge_base", "diff_truncated",
+                     "cite the removal in the patch", "integration finding"):
+            self.assertIn(term, text)
+        self.assertNotIn("the full change against the base branch", text)
+
     def test_the_review_prompt_checks_the_plan_and_the_minimal_change(self):
         text = (ROOT / "prompts/review.md").read_text()
         self.assertIn("review/plan.md", text)
