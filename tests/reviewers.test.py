@@ -77,6 +77,38 @@ class OutputTests(unittest.TestCase):
         with self.assertRaises(reviewers.ReviewerError):
             reviewers.claude_result(json.dumps({"result": "", "is_error": True}))
 
+    def test_empty_steps_keep_only_known_reasons_and_aggregate_usage(self):
+        events = [{"type": "step_finish", "part": {"reason": "tool-calls", "tokens": {"input": 5}}},
+                  {"type": "step_start"}, {"type": "text", "part": {"text": "  "}},
+                  {"type": "step_finish", "part": {"reason": "content_filter", "tokens": {"input": 7, "reasoning": 3}}}]
+        for reason, expected in (("content_filter", "content_filter"), ("private-data", "unknown")):
+            events[-1]["part"]["reason"] = reason
+            with self.assertRaises(reviewers.EmptyResult) as caught:
+                reviewers.opencode_result("\n".join(map(json.dumps, events)))
+            self.assertIn("finish=" + expected, str(caught.exception))
+            self.assertIn("steps=2", str(caught.exception))
+            self.assertNotIn("private-data", str(caught.exception))
+            self.assertEqual((caught.exception.usage["input"], caught.exception.usage["reasoning"]), (12, 3))
+
+    def test_empty_claude_success_and_incomplete_opencode_are_distinct(self):
+        with self.assertRaises(reviewers.EmptyResult) as caught:
+            reviewers.claude_result(json.dumps({"result": "", "subtype": "success", "num_turns": 2,
+                                               "modelUsage": {"model": {"outputTokens": 16}}}))
+        self.assertEqual(caught.exception.usage["output"], 16)
+        for raw in ('{"type":"step_start"}', '{"type":"text","part":{"text":"VERDICT: CLEAN"}}',
+                    '{"type":"error"}', 'not json', '{"type":"step_finish","part":{"reason":"error"}}'):
+            with self.subTest(raw=raw), self.assertRaises(reviewers.ReviewerError) as error:
+                reviewers.opencode_result(raw)
+            self.assertNotIsInstance(error.exception, reviewers.EmptyResult)
+
+    def test_an_empty_intermediate_step_does_not_end_the_review_or_reuse_draft_text(self):
+        rows = ['{"type":"text","part":{"text":"draft"}}', '{"type":"step_finish"}',
+                '{"type":"step_start"}', '{"type":"step_finish"}']
+        with self.assertRaisesRegex(reviewers.ReviewerError, "partial text"):
+            reviewers.opencode_result("\n".join(rows))
+        rows.extend(['{"type":"text","part":{"text":"final"}}', '{"type":"step_finish"}'])
+        self.assertEqual(reviewers.opencode_result("\n".join(rows))[0], "final")
+
 
 class LockdownTests(unittest.TestCase):
     def test_cli_errors_keep_only_known_codes_even_on_nonzero_exit(self):

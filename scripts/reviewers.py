@@ -27,6 +27,19 @@ class ReviewerError(Exception):
     pass
 
 
+class EmptyResult(ReviewerError):
+    """A successful provider process completed without any answer text."""
+    def __init__(self, provider, reason, steps, usage):
+        if reason not in ("stop", "end_turn", "length", "max_tokens", "content_filter", "content-filter",
+                          "tool_calls", "tool-calls", "tool_use", "other", "step_limit"):
+            reason = "unknown"
+        count = steps if type(steps) is int and steps >= 0 else "unknown"
+        self.usage = usage
+        totals = " ".join(f"{key}={usage[key]}" for key in ("input", "output", "reasoning", "cache_read", "cache_write")
+                          if type(usage.get(key)) is int)
+        super().__init__(f"{provider} ended without a result (finish={reason} steps={count} {totals or 'usage unavailable'})")
+
+
 def parse_spec(spec):
     text = (spec or "").strip()
     if not text:
@@ -116,8 +129,8 @@ def claude_result(raw):
         raise ReviewerError("Claude Code produced no readable output") from exc
     if isinstance(data, dict) and (data.get("is_error") or str(data.get("subtype")).startswith("error_")):
         raise ReviewerError("Claude Code failed with " + provider_reason(data))
-    if not isinstance(data, dict) or not str(data.get("result") or "").strip():
-        raise ReviewerError("Claude Code ended without a result")
+    if not isinstance(data, dict) or not isinstance(data.get("result"), str):
+        raise ReviewerError("Claude Code produced no readable result")
     usage = empty_usage()
     for model, numbers in (data.get("modelUsage") or {}).items():
         if model == FABLE:
@@ -128,6 +141,10 @@ def claude_result(raw):
         usage["output"] += int(numbers.get("outputTokens") or 0)
         usage["reasoning"] += int(numbers.get("thinkingTokens") or 0)
     usage["cost_usd"] = float(data.get("total_cost_usd") or 0)
+    if not data["result"].strip():
+        if data.get("subtype") != "success" or data.get("stop_reason") == "error":
+            raise ReviewerError("Claude Code ended without a successful result")
+        raise EmptyResult("Claude Code", data.get("stop_reason"), data.get("num_turns"), usage)
     return str(data["result"]), usage
 
 
@@ -146,23 +163,40 @@ def opencode_command(model, prompt):
 
 
 def opencode_result(raw):
-    usage, steps, current = empty_usage(), [], []
+    usage, current = empty_usage(), []
+    steps, reason, answer = 0, None, ""
+    pending = malformed = had_text = False
     for line in raw.splitlines():
         try:
             event = json.loads(line)
         except ValueError:
+            malformed = malformed or bool(line.strip())
             continue
         if not isinstance(event, dict):
+            malformed = True
             continue
         part = event.get("part") or {}
         kind = event.get("type")
         if kind == "error":
             raise ReviewerError("OpenCode failed with " + provider_reason(event))
+        if not isinstance(part, dict):
+            raise ReviewerError("OpenCode produced an invalid event")
         if kind == "step_start":
+            malformed = malformed or pending
+            pending = True
             current = []
-        elif kind == "text" and not part.get("synthetic") and isinstance(part.get("text"), str):
+        elif kind == "text" and not part.get("synthetic"):
+            if not isinstance(part.get("text"), str):
+                raise ReviewerError("OpenCode produced an invalid text event")
+            pending = True
             current.append(part["text"])
+            had_text = had_text or bool(part["text"].strip())
         elif kind == "step_finish":
+            pending = False
+            steps += 1
+            reason = part.get("reason")
+            if reason == "error":
+                raise ReviewerError("OpenCode failed with finish=error")
             tokens = part.get("tokens") or {}
             cache = tokens.get("cache") or {}
             usage["input"] += int(tokens.get("input") or 0)
@@ -171,11 +205,17 @@ def opencode_result(raw):
             usage["cache_read"] += int(cache.get("read") or 0)
             usage["cache_write"] += int(cache.get("write") or 0)
             usage["cost_usd"] += float(part.get("cost") or 0)
-            if current:
-                steps.append("".join(current))
-    if not steps:
-        raise ReviewerError("OpenCode ended without a result")
-    return steps[-1], usage
+            answer = "".join(current)
+            current = []
+    if pending or (not steps and raw.strip()):
+        raise ReviewerError(f"OpenCode ended with incomplete output (completed steps={steps})")
+    if not answer.strip():
+        if malformed:
+            raise ReviewerError("OpenCode produced unreadable events")
+        if had_text:
+            raise ReviewerError("OpenCode ended with an empty step after partial text")
+        raise EmptyResult("OpenCode", reason, steps, usage if steps else {})
+    return answer, usage
 
 
 def run(spec, prompt, workdir, environ=None, turns=MAX_TURNS, web=()):
@@ -217,7 +257,10 @@ def run(spec, prompt, workdir, environ=None, turns=MAX_TURNS, web=()):
             raise ReviewerError(f"could not start npm for {provider} (errno {exc.errno})") from None
     if result.returncode:
         raise ReviewerError(f"{provider} exit {result.returncode}, " + process_failure(provider, result))
-    text, usage = parse(result.stdout)
+    try:
+        text, usage = parse(result.stdout)
+    except (ValueError, TypeError, AttributeError, OverflowError):
+        raise ReviewerError(provider + " returned invalid response data") from None
     if skipped_advisor:
         usage["advisor_credits_unavailable"] = 1
     return {"provider": provider, "model": model, "text": text, "usage": usage}

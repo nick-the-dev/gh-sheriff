@@ -51,6 +51,25 @@ def counts(first=0, final=0, unlocks=0):
 
 
 class StagedReviewTests(unittest.TestCase):
+    def test_empty_first_pass_needs_a_real_final_verdict_even_for_docs(self):
+        for docs in (True, False):
+            empty = review.reviewers.EmptyResult("OpenCode", "length", 2, USAGE)
+            final = {"text": "real finding\nVERDICT: BLOCKED", "provider": SMART[0], "model": SMART[1], "usage": USAGE}
+            run = mock.Mock(side_effect=[empty, final])
+            record = review.review_run(7, HEAD, BASE, ".", "prompt", CHEAP, SMART, 3, 3, counts(), docs, runner=run)
+            self.assertEqual([c.args[0] for c in run.call_args_list], [CHEAP, SMART])
+            self.assertEqual((record["stage"], record["verdict"]), ("final", "blocked"))
+            self.assertIn("real finding", record["body"])
+            self.assertIn("finish=length", review.comment(record))
+            self.assertEqual(record["usage"][0]["usage"]["input"], 10)
+            self.assertEqual([item["stage"] for item in record["usage"]], ["first", "final"])
+
+    def test_empty_answer_never_grants_an_extra_round(self):
+        run = mock.Mock(side_effect=review.reviewers.EmptyResult("Claude Code", "stop", 1, USAGE))
+        record = review.review_run(7, HEAD, BASE, ".", "prompt", CHEAP, SMART, 3, 3, counts(final=3), False, runner=run)
+        self.assertEqual((record["stage"], record["verdict"], run.call_count), ("budget", "blocked", 1))
+        self.assertIn("finish=stop", record["body"])
+
     def test_errors_identify_the_failed_pass_and_cannot_pass_review(self):
         error = review.reviewers.ReviewerError("claude exit 1, HTTP 403 permission_error")
         clean = {"text": "VERDICT: CLEAN", "provider": CHEAP[0], "model": CHEAP[1], "usage": USAGE}
@@ -120,7 +139,88 @@ def said(login, body="/sheriff review", edited=False):
             "updated_at": "2026-11-22T00:05:00Z" if edited else "2026-11-22T00:00:00Z"}
 
 
+class PersonalRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = pathlib.Path(temp.name)
+        self.receipts = root / "42"
+        self.receipts.mkdir()
+        self.binding = dict(repository="42", issue=9, payer=17, acceptance=33)
+        self.out = root / "verdict.json"
+        self.prefix = f"review-7-{HEAD}-{BASE}-101-"
+        self.empty = review.reviewers.EmptyResult("OpenCode", "length", 3, dict(USAGE))
+        self.final = dict(provider=SMART[0], model=SMART[1], text="OK\nVERDICT: CLEAN", usage=dict(USAGE))
+        self.recheck = mock.Mock(return_value=(self.binding, {}))
+
+    def invoke(self, provider, **fields):
+        history = dict(counts(), account=self.binding, app="gate", branch="main", **fields)
+        with mock.patch.dict(os.environ, {"GITHUB_REPOSITORY_ID": "42", "SHERIFF_PERSONAL": "on"}), \
+                mock.patch.object(review.accounts, "STATE", self.receipts.parent), \
+                mock.patch.object(review.accounts, "credential", return_value="fixture"), \
+                mock.patch.object(review, "review_account", self.recheck), \
+                mock.patch.object(review.reviewers, "run", provider), \
+                mock.patch.object(review, "run", return_value="M\tcode.py"), mock.patch("sys.stderr"), mock.patch("builtins.print"):
+            result = review.main(["run", "--pr", "7", "--head", HEAD, "--base", BASE, "--plan-version", "1",
+                                  "--plan-id", "101", "--workdir", ".", "--checkout", "pr", "--first-pass", ":".join(CHEAP),
+                                  "--prompt", str(ROOT / "prompts/review.md"), "--out", str(self.out), "--counts", json.dumps(history)])
+        self.assertEqual(result, 0)
+        return json.loads(self.out.read_text())
+
+    def test_empty_pass_keeps_its_receipt_and_payer_and_a_duplicate_spends_nothing(self):
+        provider = mock.Mock(side_effect=[self.empty, self.final])
+        record = self.invoke(provider)
+        self.assertEqual((record["stage"], record["verdict"]), ("final", "clean"))
+        self.assertEqual([u["usage"]["payer_id"] for u in record["usage"]], [17, 17])
+        self.assertEqual(self.recheck.call_count, 4)
+        self.assertEqual([c.args[0] for c in provider.call_args_list], [CHEAP, SMART])
+        before = {p.name: p.read_bytes() for p in self.receipts.iterdir()}
+        self.assertIn(self.prefix + "first", before)
+        self.assertIn(self.prefix + "final", before)
+        duplicate = self.invoke(provider)
+        self.assertEqual((duplicate["stage"], duplicate["calls"], provider.call_count), ("failed", "none", 2))
+        self.assertEqual(before, {p.name: p.read_bytes() for p in self.receipts.iterdir()})
+
+    def test_handoff_stops_final_and_recovery_only_uses_the_final_receipt(self):
+        self.recheck.side_effect = [(self.binding, {}), (self.binding, {}), (dict(self.binding, payer=23), {})]
+        provider = mock.Mock(side_effect=[self.empty, self.final])
+        record = self.invoke(provider)
+        self.assertEqual((record["stage"], record["calls"], record["resume"]), ("failed", "first", "final"))
+        self.assertEqual(provider.call_count, 1)
+        first = (self.receipts / (self.prefix + "first")).read_bytes()
+        self.recheck.side_effect = None
+        record = self.invoke(provider, resume_final=True)
+        self.assertEqual((record["stage"], record["verdict"]), ("final", "clean"))
+        self.assertEqual([c.args[0] for c in provider.call_args_list], [CHEAP, SMART])
+        self.assertEqual(first, (self.receipts / (self.prefix + "first")).read_bytes())
+
+
 class HistoryTests(unittest.TestCase):
+    def test_only_calls_are_counted_and_recovery_matches_the_entire_reservation(self):
+        held = ["<!-- sheriff-run id=99 attempt=1 plan=1.101 acceptance=17 -->", start("first").splitlines()[-1]]
+        record = dict(pr=7, head=HEAD, base=BASE, plan=1, plan_id=101)
+        with mock.patch.dict(os.environ, {"GH_REPO": "o/r", "GITHUB_RUN_ID": "99", "GITHUB_RUN_ATTEMPT": "1"}):
+            def failure(calls, stage):
+                failed = review.FailedReview(record, stage, "stopped", calls)
+                return gate(review.failure_comment(failed.record, held), "2026-12-01", "gate")
+            empty = failure(["first"], "final")
+            duplicate = failure([], "first")
+            both = failure(["first", "final"], "final")
+        self.assertEqual(self.history([both]), counts(first=1, final=1))
+        target = (HEAD, BASE, "1.101", "17")
+        self.assertEqual(self.history([empty, duplicate], target=target), dict(counts(first=1), resume_final=True))
+        for index, value in enumerate(("b" * 40, "d" * 40, "1.102", "18")):
+            changed = target[:index] + (value,) + target[index+1:]
+            self.assertEqual(self.history([empty, duplicate], target=changed), counts(first=1))
+        self.assertTrue(self.history([dict(empty, editor={"login": "someone"})], target=target)["edited"])
+
+    def test_budget_stop_keeps_the_first_pass_for_a_later_authorized_final(self):
+        run = mock.Mock(side_effect=review.reviewers.EmptyResult("OpenCode", "length", 2, USAGE))
+        record = review.review_run(7, HEAD, BASE, ".", "p", CHEAP, SMART, 3, 3, counts(final=3), False, run)
+        held = "<!-- sheriff-run id=99 attempt=1 plan=0.0 acceptance=0 -->"
+        used = self.history([gate(review.comment(record, held))], target=(HEAD, BASE, "0.0", "0"))
+        self.assertEqual(used, dict(counts(first=1), resume_final=True))
+
     def test_two_pass_verdict_charges_both_rounds(self):
         run, _ = runner({CHEAP: "fine\nVERDICT: CLEAN", SMART: "ok\nVERDICT: CLEAN"})
         record = review.review_run(7, HEAD, BASE, ".", "prompt", CHEAP, SMART, 3, 3, counts(), False, runner=run)
@@ -130,7 +230,7 @@ class HistoryTests(unittest.TestCase):
         for body in ("Example\n/sheriff review\nmore", "Example\n/sheriff review"):
             self.assertEqual(self.history([], [said("boss", body)], roles={"boss": "maintain"})["unlocks"], 0)
 
-    def history(self, reviews, comments=(), roles=None, listed=()):
+    def history(self, reviews, comments=(), roles=None, listed=(), target=None):
         def fake(args):
             if args[:2] == ["api", "graphql"]:
                 return {"data": {"repository": {"pullRequest": {"author": {"login": "author"},
@@ -139,7 +239,7 @@ class HistoryTests(unittest.TestCase):
                 return {"role_name": (roles or {}).get(args[-1].split("/collaborators/")[1].split("/")[0], "write")}
             return [list(comments)]
         with mock.patch.object(review, "gh_json", side_effect=fake), mock.patch.dict(os.environ, {"GH_REPO": "o/r"}):
-            return review.history(7, "gate", listed)
+            return review.history(7, "gate", listed, target)
 
     def test_rounds_come_only_from_the_gate_apps_reviews(self):
         counts = self.history([{"author": {"login": "gate"}, "body": marker("first"), "lastEditedAt": None},
@@ -342,7 +442,7 @@ class ReserveTests(unittest.TestCase):
         self.assertIn("commit_id=" + HEAD, post)
         body = next(arg for arg in post if arg.startswith("body="))
         self.assertEqual(body.splitlines()[-1], "<!-- sheriff-start sha=" + HEAD + " base=" + BASE + " plan=first -->")
-        self.assertTrue(body.startswith("body=Sheriff review in progress at head `" + HEAD[:12] + "`\n"))
+        self.assertTrue(body.startswith("body=Sheriff review reserved at head `" + HEAD[:12] + "`\n"))
         self.assertNotIn("cheap first pass", body)
         self.assertEqual(outs[-1], {"skip": "", "head": HEAD, "base": BASE, "review_id": "55",
                                     "counts": '{"first":1,"final":0,"unlocks":0,"edited":false}',
@@ -354,7 +454,7 @@ class ReserveTests(unittest.TestCase):
             code, outs, gh, writes = self.reserve(reviews=[gate(marker("first"))])
         (post,) = self.reservations(gh)
         body = next(arg for arg in post if arg.startswith("body="))
-        self.assertEqual(body.splitlines()[0], "body=Sheriff review in progress at head `" + HEAD[:12] + "` ([workflow run](https://github.com/o/r/actions/runs/99))")
+        self.assertEqual(body.splitlines()[0], "body=Sheriff review reserved at head `" + HEAD[:12] + "` ([workflow run](https://github.com/o/r/actions/runs/99))")
         self.assertEqual(body.splitlines()[-1], "<!-- sheriff-start sha=" + HEAD + " base=" + BASE + " plan=first -->")
 
     def test_the_plan_names_the_final_reviewer_when_no_cheap_pass_will_run(self):
@@ -625,6 +725,29 @@ class ComparisonTests(unittest.TestCase):
 
 
 class PostTests(unittest.TestCase):
+    def test_provider_failure_replaces_progress_and_blocks_without_settling_a_verdict(self):
+        held = {"user": {"login": "gate[bot]"}, "body": "<!-- sheriff-run id=99 attempt=1 plan=0.0 acceptance=0 -->\n"
+                + self.START_BODY.splitlines()[-1]}
+        error = review.reviewers.ReviewerError("OpenCode failed with HTTP 429 APIError")
+        with self.assertRaises(review.FailedReview) as stopped:
+            review.review_run(7, HEAD, BASE, ".", "prompt", CHEAP, SMART, 3, 3, counts(), False, mock.Mock(side_effect=error))
+        record = stopped.exception.record
+        path = self.write(record)
+        run, calls = recorder()
+        with mock.patch.dict(os.environ, {"GH_REPO": "o/r", "GH_ACTOR_LOGIN": "gate[bot]", "GITHUB_RUN_ID": "99", "GITHUB_RUN_ATTEMPT": "1"}), \
+                mock.patch.object(review, "gh_json", side_effect=[held, {"headRefOid": HEAD}, {"check_runs": []}]), \
+                mock.patch.object(review, "run", side_effect=run), self.assertRaisesRegex(review.ReviewError, "without a verdict"):
+            review.post(path, "main", "55")
+        self.assertEqual([call[3] for call in calls], ["PUT", "POST"])
+        message, check = calls[0][-1], calls[1][-1]
+        self.assertIn("HTTP 429", message)
+        self.assertIn("actions/runs/99", message)
+        self.assertNotIn("sheriff-start", message)
+        self.assertEqual(check["conclusion"], "failure")
+        self.assertNotEqual(check["external_id"], BASE)
+        with self.assertRaises(review.ReviewError):
+            review.post(self.write(dict(record, verdict="clean")), "main", "55")
+
     def write(self, record):
         path = os.path.join(tempfile.mkdtemp(), "verdict.json")
         pathlib.Path(path).write_text(json.dumps(record))

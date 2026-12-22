@@ -23,6 +23,7 @@ SHA = re.compile(r"[0-9a-f]{40}")
 DEFAULT_FINAL = ("claude", "claude-opus-5-5")
 MARKER = re.compile(r"<!--\s*sheriff-review\s+sha=([0-9a-f]{40})\s+base=([0-9a-f]{40})(?:\s+patch=[0-9a-f]{40})?\s+stage=(first|final|budget|reuse)\s+model=(\S+)\s+verdict=(clean|blocked)\s*-->")
 START = re.compile(r"<!--\s*sheriff-start\s+sha=([0-9a-f]{40})\s+base=([0-9a-f]{40})\s+plan=(first|final)\s*-->")
+FAILED = re.compile(r"<!-- sheriff-failed sha=([0-9a-f]{40}) base=([0-9a-f]{40}) calls=(none|first|final|both) resume=(first|final) -->")
 RESERVATION = re.compile(r"<!-- sheriff-run id=([0-9]+) attempt=([0-9]+) plan=([0-9]+\.[0-9]+) acceptance=([0-9]+) -->")
 UNLOCK = re.compile(r"\s*/sheriff review\s*")
 FIRST_PASS = "<!-- sheriff-first-pass -->"
@@ -41,6 +42,16 @@ accounts = planner.accounts
 
 class ReviewError(Exception):
     pass
+
+
+class FailedReview(ReviewError):
+    """Deliver the failed attempt to the App instead of stranding its reservation."""
+    def __init__(self, record, stage, reason, calls):
+        body = f"{stage} review failed: {reason}"
+        super().__init__(body)
+        self.record = dict(record, stage="failed", model="none", verdict="blocked", body=body,
+                           calls="both" if len(calls) == 2 else next(iter(calls), "none"),
+                           resume=stage)
 
 
 def run(args, cwd=None):
@@ -188,6 +199,15 @@ def history(number, slug, listed=(), target=None):
             counts["final"] += 1
             continue
         lines = str(review.get("body") or "").rstrip().splitlines()
+        failed = FAILED.fullmatch(lines[-1].strip()) if lines else None
+        if failed:
+            for stage in ("first", "final"):
+                if failed[3] in (stage, "both"):
+                    counts[stage] += 1
+            held = RESERVATION.fullmatch(lines[-2]) if len(lines) >= 2 else None
+            if held and failed[3] in ("first", "both") and failed[4] == "final" and (failed[1], failed[2], held[3], held[4]) == target:
+                counts["resume_final"] = True
+            continue
         match = (MARKER.fullmatch(lines[-1].strip()) or START.fullmatch(lines[-1].strip())) if lines else None
         # Reserve jobs are serialized per PR. A second review job would cancel the original.
         if target and match and match.re is START and len(lines) >= 2 and not review.get("lastEditedAt"):
@@ -198,6 +218,9 @@ def history(number, slug, listed=(), target=None):
             counts[match.group(3)] += 1
         if match and match.re is MARKER and match.group(3) != "first" and lines[-2:-1] == [FIRST_PASS]:
             counts["first"] += 1
+            held = RESERVATION.fullmatch(lines[-3]) if len(lines) >= 3 else None
+            if match[3] == "budget" and held and (match[1], match[2], held[3], held[4]) == target:
+                counts["resume_final"] = True
     comments = flat(gh_json(["api", "--paginate", "--slurp", "repos/{owner}/{repo}/issues/" + str(number) + "/comments"]))
     unlocks = [row["created_at"] for row in comments if UNLOCK.fullmatch(str(row.get("body") or ""))
                and row.get("created_at") and row.get("updated_at") == row.get("created_at")
@@ -240,15 +263,31 @@ def review_run(pr, head, base_sha, workdir, prompt, first_spec, final_spec, firs
     runner = runner or reviewers.run
     steps = plan(counts, first_spec, docs, first_rounds, final_rounds)
     record = {"pr": int(pr), "head": head, "base": base_sha, "usage": [], "docs_only": docs, "plan": plan_version, "plan_id": plan_id}
+    calls = []
+    notice = "Resuming the final review after a previous attempt.\n\n" if counts.get("resume_final") else ""
 
     def run_pass(stage, spec):
+        nonlocal notice
+        calls.append(stage)
         try:
             result = runner(spec, prompt, workdir)
-            verdict, body = verdict_of(result["text"])
-        except (reviewers.ReviewerError, ReviewError) as exc:
-            raise ReviewError(f"{stage} review failed: {exc}") from None
+        except accounts.Paused as exc:
+            calls.pop()  # The personal runner stopped before invoking the provider.
+            raise FailedReview(record, stage, notice + str(exc), calls) from None
+        except reviewers.EmptyResult as exc:
+            record["usage"].append({"stage": stage, "provider": spec[0], "model": spec[1], "usage": exc.usage})
+            if stage == "first":
+                notice = f"First review returned no answer. {exc}.\n\n"
+                return None
+            raise FailedReview(record, stage, notice + str(exc), calls) from None
+        except reviewers.ReviewerError as exc:
+            raise FailedReview(record, stage, notice + str(exc), calls) from None
         record["usage"].append({"stage": stage, "provider": result["provider"], "model": result["model"], "usage": result["usage"]})
-        return dict(record, stage=stage, model=result["model"], verdict=verdict, body=body)
+        try:
+            verdict, body = verdict_of(result["text"])
+        except ReviewError as exc:
+            raise FailedReview(record, stage, notice + str(exc), calls) from None
+        return dict(record, stage=stage, model=result["model"], verdict=verdict, body=notice + body)
 
     if counts.get("edited"):
         return dict(record, stage="budget", model="none", verdict="blocked",
@@ -256,12 +295,12 @@ def review_run(pr, head, base_sha, workdir, prompt, first_spec, final_spec, firs
                          "A maintainer decides: comment `/sheriff review` to allow a fresh review, then push.")
     if steps["first"]:
         first = run_pass("first", first_spec)
-        if first["verdict"] == "blocked" or docs:
+        if first and (first["verdict"] == "blocked" or docs):
             return first
     if steps["final"]:
         return run_pass("final", final_spec)
     return dict(record, stage="budget", model="none", verdict="blocked",
-                body="Review budget used: " + str(counts["first"]) + " cheap and " + str(counts["final"]) + " final reviews on this "
+                body=notice + "Review budget used: " + str(counts["first"] + len(calls)) + " cheap and " + str(counts["final"]) + " final reviews on this "
                      "pull request. A person decides now: comment `/sheriff review` to allow one more final review. It runs on the next push, "
                      "or start it at once with `gh workflow run sheriff.yml -f pr=" + str(pr) + " -f review=true`.")
 
@@ -294,7 +333,7 @@ def review_account(pr, head, branch, slug, version, plan_id):
 
 def review_models(args, counts):
     binding = counts.get("account")
-    return (accounts.model(binding, "first", reviewers.parse_spec(args.first_pass)),
+    return (None if counts.get("resume_final") else accounts.model(binding, "first", reviewers.parse_spec(args.first_pass)),
             accounts.model(binding, "final", reviewers.parse_spec(args.final) or DEFAULT_FINAL))
 
 
@@ -370,7 +409,8 @@ def reserve(args):
         link += ". " + accounts.payer_notice(issue, binding) + " If interrupted, check the workflow before retrying."
     attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "1")
     reservation = f"<!-- sheriff-run id={run_id} attempt={attempt} plan={plan_ref} acceptance={acceptance} -->\n" if run_id else ""
-    body = ("Sheriff review in progress at head `" + head[:12] + "`" + link + "\n\n" + reservation
+    body = ("Sheriff review reserved at head `" + head[:12] + "`" + link
+            + "\nIf the run has ended and this notice is still here, no verdict was posted.\n\n" + reservation
             + "<!-- sheriff-start sha=" + head + " base=" + base_sha + " plan=" + stage + " -->")
     created = gh_json(["api", "-X", "POST", "repos/{owner}/{repo}/pulls/" + str(args.pr) + "/reviews",
                        "-f", "event=COMMENT", "-f", "commit_id=" + head, "-f", "body=" + body]) or {}
@@ -394,29 +434,56 @@ def run_reviews(args):
     counts = round_counts(args.counts)
 
     def check():
-        binding, _ = review_account(args.pr, args.head, counts["branch"], counts["app"], args.plan_version, args.plan_id)
+        try:
+            binding, _ = review_account(args.pr, args.head, counts["branch"], counts["app"], args.plan_version, args.plan_id)
+        except (ReviewError, planner.PlanError):
+            raise accounts.Paused("could not verify review authorization on GitHub") from None
         return binding
 
     operation = f"review-{args.pr}-{args.head}-{args.base}-{args.plan_id}-"
     first, final = review_models(args, counts)
     stages = iter(["first", "final"] if first and counts["first"] < args.first_rounds else ["final"])
     invoke = accounts.runner(reviewers, counts.get("account"), check, lambda: operation + next(stages))
-    record = review_run(args.pr, args.head, args.base, args.workdir, pathlib.Path(args.prompt).read_text(),
-                        first, final,
-                        args.first_rounds, args.final_rounds, counts,
-                        docs_only(run(["git", "diff", "--name-status", "--no-renames", args.base + "..HEAD"], cwd=args.checkout)),
-                        invoke, plan_version=args.plan_version, plan_id=args.plan_id)
+    try:
+        record = review_run(args.pr, args.head, args.base, args.workdir, pathlib.Path(args.prompt).read_text(),
+                            first, final,
+                            args.first_rounds, args.final_rounds, counts,
+                            docs_only(run(["git", "diff", "--name-status", "--no-renames", args.base + "..HEAD"], cwd=args.checkout)),
+                            invoke, plan_version=args.plan_version, plan_id=args.plan_id)
+    except FailedReview as exc:
+        record = exc.record
+        print(json.dumps({"error": str(exc)}), file=sys.stderr, flush=True)
     pathlib.Path(args.out).write_text(json.dumps(record))
     return output(verdict=record["verdict"], stage=record["stage"], pr=args.pr, head=args.head)
 
 
-def comment(record):
+def failure_comment(record, held):
+    reservation = RESERVATION.fullmatch(held[-2]) if len(held) >= 2 else None
+    calls, resume = record.get("calls"), record.get("resume")
+    if not reservation or reservation[3] != f"{record.get('plan', 0)}.{record.get('plan_id', 0)}" or \
+            calls not in ("none", "first", "final", "both") or resume not in ("first", "final"):
+        raise ReviewError("the failure does not match the reserved review")
+    run_id = reservation[1]
+    if os.environ.get("GITHUB_RUN_ID", run_id) != run_id or os.environ.get("GITHUB_RUN_ATTEMPT", reservation[2]) != reservation[2]:
+        raise ReviewError("this failure belongs to another run or attempt")
+    server = os.environ.get("GITHUB_SERVER_URL", "")
+    link = f"[Workflow run]({server}/{os.environ['GH_REPO']}/actions/runs/{run_id})"
+    note = "No provider call was made in this attempt. " if calls == "none" else ""
+    if reservation[4] != "0":
+        note += "Check the personal usage receipt before retrying a failed call. "
+    return (f"**Sheriff review stopped** at head `{record['head'][:12]}`. {link}.\n\n"
+            + planner.escape(record["body"])[:1000] + "\n\n" + note + "No verdict was issued.\n\n" + held[-2] + "\n"
+            + f"<!-- sheriff-failed sha={record['head']} base={record['base']} calls={calls} resume={resume} -->")
+
+
+def comment(record, reservation=""):
     head = record["head"]
     first = record["stage"] != "first" and any(step["stage"] == "first" for step in record.get("usage", []))
     advisor = "".join(reviewers.advisor_note(step.get("usage", {})) for step in record.get("usage", []) if step["stage"] == "final")
     return (planner.ICON + "**Sheriff review** (" + record["stage"] + ", `" + record["model"] + "`, head `" + head[:12] + "`): **" + record["verdict"] + "**\n\n"
             + advisor
             + (record["body"] or "No findings.").replace("<!--", "&lt;!--")[:COMMENT_LIMIT] + "\n\n"
+            + (reservation + "\n" if first and reservation and record["stage"] == "budget" else "")
             + (FIRST_PASS + "\n" if first else "") + "<!-- sheriff-review sha=" + head + " base=" + record["base"]
             + " stage=" + record["stage"] + " model=" + record["model"]
             + " verdict=" + record["verdict"] + " -->")
@@ -426,7 +493,10 @@ def post(path, default_branch, review_id=""):
     record = json.loads(pathlib.Path(path).read_text())
     if not all(re.fullmatch(r"[0-9a-f]{40}", str(record.get(key) or "")) for key in ("head", "base")) or record.get("verdict") not in ("clean", "blocked"):
         raise ReviewError("the verdict file is malformed")
-    if record.get("stage") not in ("first", "final", "budget"):
+    failed = record.get("stage") == "failed"
+    if failed and (not review_id or record["verdict"] != "blocked"):
+        raise ReviewError("a failed attempt requires an open reservation and cannot approve")
+    if record.get("stage") not in ("first", "final", "budget", "failed"):
         raise ReviewError("the review stage is malformed")
     if not re.fullmatch(r"[A-Za-z0-9._:/-]{1,80}", str(record.get("model") or "")):
         raise ReviewError("the model name is malformed")
@@ -451,7 +521,9 @@ def post(path, default_branch, review_id=""):
     current = gh_json(["pr", "view", str(record["pr"]), "--json", "headRefOid,state,baseRefName"])
     moved = current.get("headRefOid") != record["head"]
     body = pathlib.Path(path).with_suffix(".md")
-    body.write_text(("This review is of an earlier head; the pull request has moved on.\n\n" if moved else "") + comment(record))
+    held_run = lines[-2] if review_id and len(lines) >= 2 and RESERVATION.fullmatch(lines[-2]) else ""
+    message = failure_comment(record, lines) if failed else comment(record, held_run)
+    body.write_text(("This review is of an earlier head; the pull request has moved on.\n\n" if moved else "") + message)
     if review_id:
         run(["gh", "api", "-X", "PUT", reviews + "/" + str(review_id), "-F", "body=@" + str(body)])
     else:
@@ -462,14 +534,19 @@ def post(path, default_branch, review_id=""):
     key = planner.review_key(record["base"], plan_version, plan_id)
     if reviewed(record["head"], key, slug):
         return output(posted="false", reason="this head and base already have a Review verdict")
+    if failed:
+        # A failed check blocks merging but cannot satisfy the plan or prevent a later real verdict.
+        key += "/failed"
     check = pathlib.Path(path).with_suffix(".check.json")
     check.write_text(json.dumps({
         "name": CHECK_NAME, "head_sha": record["head"], "status": "completed",
         "conclusion": "success" if record["verdict"] == "clean" else "failure", "external_id": key,
-        "output": {"title": "Sheriff review: " + record["verdict"] + " (" + record["stage"] + ", " + record["model"] + ")",
+        "output": {"title": "Sheriff review stopped without a verdict" if failed else "Sheriff review: " + record["verdict"] + " (" + record["stage"] + ", " + record["model"] + ")",
                    "summary": (record["body"] or "No findings.")[:COMMENT_LIMIT],
                    "text": json.dumps({"sheriff_usage": 1, "stage": record["stage"], "usage": record.get("usage", [])})}}))
     run(["gh", "api", "-X", "POST", "repos/{owner}/{repo}/check-runs", "--input", str(check)])
+    if failed:
+        raise ReviewError("review stopped without a verdict; see the failure on the pull request")
     return output(posted="true", reason="")
 
 

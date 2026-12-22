@@ -289,7 +289,11 @@ def runner(reviewers, binding, check, operation):
             if check() != binding:
                 raise Paused("personal authorization changed during credential lookup")
             reserve_call(binding, operation(), spec)
-            result = reviewers.run(spec, prompt, workdir, environ=env, **options)
+            try:
+                result = reviewers.run(spec, prompt, workdir, environ=env, **options)
+            except reviewers.EmptyResult as exc:
+                exc.usage["payer_id"] = binding["payer"]
+                raise
         result["usage"]["payer_id"] = binding["payer"]
         return result
 
