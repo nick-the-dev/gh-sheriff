@@ -138,18 +138,29 @@ the reviewer should quote the available evidence and keep the finding.
 Each pull request gets 3 cheap and 3 smart reviews. After the cheap ones, the smart model reviews alone; after the smart
 ones, `Review` blocks until an admin, a maintainer or a login in `SHERIFF_UNLOCK_AUTHORS` (never the pull request's
 author) comments `/sheriff review`, which allows one more smart review. It runs on the next push, or at once with
-`gh workflow run sheriff.yml -f pr=<n> -f review=true`. Sheriff counts a round when it reserves it, even if the
-job is later cancelled. Starting with v1.19.4, a second request for the same commit, merge base, plan and
+`gh workflow run sheriff.yml -f pr=<n> -f review=true`. Sheriff reserves a round before starting the reviewer.
+A cancelled run still counts. A posted pause before a personal call, including a duplicate receipt, uses
+no round for that pass. Starting with v1.19.4, a second request for the same commit, merge base, plan and
 owner acceptance skips the reservation while the original workflow attempt is active. Check the run linked
 from the review before retrying.
 
 ### When a model call fails
 
-Open the workflow run linked from the plan or the review in progress. For a failed review, look in
+Open the workflow run linked from the plan or the review notice. For a failed review, look in
 the review job for the first or final pass. Sheriff reports the CLI exit status and any recognized
 provider or npm error code. A 401 points to authentication, a 403 to permissions and a 429 to a
 usage or rate limit. An exit code alone cannot tell you whether a credential expired. Sheriff keeps
 raw provider output out of the failure message because it can contain prompts and credentials.
+
+If the first reviewer finishes successfully with no answer, Sheriff reports the finish reason when known,
+step count and available token totals. It asks the configured final reviewer for a verdict, even for docs,
+if a final round remains. It never treats silence as approval. A provider error, an incomplete response,
+an invalid verdict or an empty final review stops the review.
+
+The App replaces the reservation with a failure notice, fails the required Review check and leaves the
+PR eligible for recovery. The posting job reports the failure. If the runner itself was cancelled or lost
+before it could save the result, the original reservation links to the run. Check the run and any personal
+receipt before retrying. [Personal recovery](COLLABORATION.md#where-the-model-runs) explains which pass can resume.
 
 Sheriff replaces the progress comment with the plan or a failure note. A failed plan leaves
 the issue description alone. The model job can succeed by saving a failure record. In v1.15.4 and later the

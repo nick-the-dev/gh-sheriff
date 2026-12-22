@@ -221,6 +221,15 @@ If a credential expires, access is revoked or quota runs out, check the reservat
 run. Resolve the cause and reconcile any receipt before retrying. A provider's own paid overage settings
 still apply. Sheriff cannot infer a hard spending cap from its review counts.
 
+An empty first answer keeps its receipt. Sheriff checks authorization again before calling the configured
+final reviewer under a separate receipt. Both calls count against their respective budgets. A duplicate
+stopped at the receipt makes no call and uses no additional round once the App posts the pause.
+
+If the first pass finished cleanly or empty and the final pass could not start, fix the reason shown on
+the PR and dispatch the review again. The App's failure notice lets Sheriff resume at the final pass
+only for the same PR, commit, merge base, plan and owner acceptance. An existing final receipt still
+prevents duplicate spending. A stale reservation alone cannot prove what a previous reviewer returned.
+
 When Claude Code refuses the optional Fable advisor at startup because usage credits are unavailable,
 Sheriff runs Opus alone under the same reservation, account and read-only permissions. The plan
 or review says when that happened and the usage record contains `advisor_credits_unavailable: 1`.
