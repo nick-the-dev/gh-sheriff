@@ -249,6 +249,32 @@ or credentials in an issue. [Failure codes](README.md#when-a-model-call-fails) c
 T3 Code and other coding harnesses select their own provider accounts. Sheriff can control its planning and
 review calls. The scheduler must separately select the owner's worker for implementation and verification.
 
+### Review reservations for credential controllers
+
+The opening words of a review notice can change. Controllers that deliver personal credentials
+can rely on the workflow link and payer notice together on the first line, as in this example.
+
+```text
+([workflow run](https://github.com/o/r/actions/runs/99)). AI usage goes to `@sam-dev`.
+```
+
+The last two lines of the raw review body identify the reservation in this order.
+
+```text
+<!-- sheriff-run id=99 attempt=2 plan=1.101 acceptance=17 -->
+<!-- sheriff-start sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa base=cccccccccccccccccccccccccccccccccccccccc plan=first -->
+```
+
+Match the run ID and attempt to the live review job on the requesting runner. Require an unedited
+review from the expected App on an open PR in the same repository, created since the run started.
+Check the full current head SHA and resolve the named payer to the enrolled GitHub user ID.
+Recheck before delivery. Refuse missing or mismatched evidence, including a generic payer notice
+or a stopped review. A reservation alone never authorizes a model call.
+
+The first marker records the plan version, plan comment ID and acceptance comment ID. The second
+records the head, merge base and starting pass. Both passes can share a `plan=first` reservation.
+A direct or resumed final review starts with `plan=final`.
+
 ## Rollout and acceptance checks
 
 1. **Verify attribution without spending.** Run `python3 tests/accounts.test.py` with synthetic identities.

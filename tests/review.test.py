@@ -464,6 +464,23 @@ class ReserveTests(unittest.TestCase):
                 body = next(arg for arg in self.reservations(gh)[0] if arg.startswith("body="))
                 self.assertTrue(body.endswith(" plan=final -->"))
 
+    def test_personal_review_reservation_interface_for_credential_controllers(self):
+        env = {"GITHUB_SERVER_URL": "https://github.com", "GITHUB_REPOSITORY": "o/r",
+               "GITHUB_RUN_ID": "99", "GITHUB_RUN_ATTEMPT": "2"}
+        account = ({"payer": 7, "acceptance": 17}, {"author_id": 7, "author": "sam-dev"})
+        stopped = gate("<!-- sheriff-run id=98 attempt=1 plan=1.101 acceptance=17 -->\n"
+                       f"<!-- sheriff-failed sha={HEAD} base={BASE} calls=first resume=final -->")
+        for stage, reviews in (("first", []), ("final", [stopped])):
+            with self.subTest(stage=stage), mock.patch.dict(os.environ, env), \
+                    mock.patch.object(review.accounts, "enabled", return_value=True), \
+                    mock.patch.object(review, "review_account", return_value=account):
+                _, _, gh, _ = self.reserve(reviews=reviews, extra=("--plan", "on"), **WITH_PLAN)
+                post, = self.reservations(gh)
+                lines = next(arg for arg in post if arg.startswith("body=")).splitlines()
+                self.assertIn("([workflow run](https://github.com/o/r/actions/runs/99)). AI usage goes to `@sam-dev`.", lines[0])
+                self.assertEqual(lines[-2:], ["<!-- sheriff-run id=99 attempt=2 plan=1.101 acceptance=17 -->",
+                                              f"<!-- sheriff-start sha={HEAD} base={BASE} plan={stage} -->"])
+
     def reservation(self, **kwargs):
         with mock.patch.dict(os.environ, {"GITHUB_RUN_ID": "99", "GITHUB_RUN_ATTEMPT": "1"}):
             post, = self.reservations(self.reserve(**kwargs)[2])
