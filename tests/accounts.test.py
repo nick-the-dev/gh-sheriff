@@ -85,6 +85,59 @@ class Accounts(unittest.TestCase):
                 accounts.credential(accounts.resolve(task()), "opencode")
             call.assert_not_called()
 
+    def test_temporary_first_is_per_owner_and_expires_at_the_boundary(self):
+        baseline = {"first": "opencode:cheap", "plan": "claude:planner", "final": "claude:final"}
+        override = {"model": "chatgpt:gpt-6-luna", "until": 500}
+        row = dict(POLICY["11"], models=baseline, chatgpt=REF.replace("1", "4"), temporary_first=override)
+        rows = {"11": row, "22": POLICY["22"]}
+        accounts.validate(rows)
+        accounts.policy.return_value = rows
+        issue = task(note(11, "/sheriff accept"))
+        with mock.patch.object(accounts.time, "time", return_value=499):
+            owner = accounts.resolve(issue, 9, HEAD, 11)
+            self.assertEqual(owner["models"], dict(baseline, first="chatgpt:gpt-6-luna"))
+            self.assertEqual(accounts.resolve(issue)["models"], baseline)
+            other = accounts.resolve(task(note(22, "/sheriff accept")), 9, HEAD, 22)
+            self.assertNotIn("models", other)
+        with mock.patch.object(accounts.time, "time", return_value=500):
+            self.assertEqual(accounts.resolve(issue, 9, HEAD, 11)["models"]["first"], "opencode:cheap")
+            with mock.patch.object(accounts, "credential") as fetch, self.assertRaises(accounts.Paused):
+                invoke = accounts.runner(plan.reviewers, owner, lambda: accounts.resolve(issue, 9, HEAD, 11),
+                                         lambda: "review-9-first")
+                invoke(("chatgpt", "gpt-6-luna"), "prompt", ".")
+            fetch.assert_not_called()
+        for bad in [None, {}, dict(override, until=True), dict(override, model=""), dict(override, model="opencode:missing")]:
+            with self.assertRaises(accounts.Paused):
+                accounts.validate({"11": dict(row, temporary_first=bad)})
+
+    def test_chatgpt_requires_a_fresh_access_only_item_and_the_approved_first_pass(self):
+        spec = ("chatgpt", "gpt-6-luna")
+        for stage in ("plan", "final"):
+            self.assertFalse(accounts.valid_model(stage, ":".join(spec)))
+        self.assertFalse(accounts.valid_model("first", "chatgpt:gpt-x/other"))
+        binding = dict(accounts.resolve(task()), models={"first": ":".join(spec)})
+        token = {"access": "fixture", "expires": 5000000, "accountId": "member"}
+        with mock.patch.object(accounts.time, "time", return_value=1000), \
+                mock.patch.object(accounts, "credential") as fetch, mock.patch.object(accounts, "reserve_call") as reserve, \
+                mock.patch.object(plan.reviewers, "run", return_value={"usage": {}}) as run:
+            for name in ("plan-7-1", "review-9-final"):
+                with self.assertRaises(accounts.Paused):
+                    accounts.runner(plan.reviewers, binding, lambda: binding, lambda: name)(spec, "prompt", ".")
+            fetch.assert_not_called()
+            invoke = accounts.runner(plan.reviewers, binding, lambda: binding, lambda: "review-9-first")
+            for bad in [None, {}, dict(token, expires=1000001), dict(token, refresh="private"), dict(token, access="")]:
+                fetch.return_value = json.dumps(bad)
+                with self.assertRaises(accounts.Paused) as exc:
+                    invoke(spec, "prompt", ".")
+                self.assertNotIn("private", str(exc.exception))
+            reserve.assert_not_called()
+            run.assert_not_called()
+            fetch.return_value = json.dumps(token)
+            self.assertEqual(invoke(spec, "prompt", ".")["usage"]["payer_id"], 11)
+            reserve.assert_called_once_with(binding, "review-9-first", spec)
+            self.assertEqual(json.loads(run.call_args.kwargs["environ"]["OPENCODE_AUTH_CONTENT"]),
+                             {"openai": dict(token, type="oauth", refresh="")})
+
 
     def test_repository_identity_is_bound_even_if_accounts_match(self):
         binding = accounts.resolve(task())

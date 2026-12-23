@@ -7,6 +7,15 @@ release is made.
 
 ## [Unreleased]
 
+## [1.21.0] - 2026-12-23
+
+### Added
+
+- Personal first reviews can use a ChatGPT subscription through OpenCode with a dedicated
+  short-lived access credential. The runner receives no refresh token.
+- An optional per-account `temporary_first` setting restores the usual first reviewer at a UTC
+  deadline. Existing installations and workflows need no changes.
+
 ## [1.20.4] - 2026-12-22
 
 ### Fixed
@@ -613,7 +622,8 @@ First versioned release. Sheriff is in beta: behaviour, settings and messages ca
   a person set is never changed.
 - Plans and reviews are written in plain language.
 
-[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.20.4...HEAD
+[Unreleased]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.21.0...HEAD
+[1.21.0]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.20.4...v1.21.0
 [1.20.4]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.20.3...v1.20.4
 [1.20.3]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.20.2...v1.20.3
 [1.20.2]: https://github.com/nick-the-dev/gh-sheriff/compare/v1.20.1...v1.20.2

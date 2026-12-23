@@ -687,6 +687,7 @@ Claude models run on a Claude subscription, not an Anthropic API key:
 |---|---|---|---|
 | Claude (any plan that includes Claude Code) | The smart review and the plan, or a cheap review with a small model | `claude:claude-opus-5-5`, `claude:claude-haiku-5-5` | `CLAUDE_CODE_OAUTH_TOKEN`, from `claude setup-token` |
 | [OpenCode](https://opencode.ai) Go or Zen | The cheap review | `opencode:opencode-go/deepseek-v4.1-flash`, or another `opencode:` model | `OPENCODE_API_KEY` |
+| [ChatGPT through OpenCode](COLLABORATION.md#temporary-first-reviews-and-chatgpt) | Personal first reviews only | `chatgpt:gpt-6-luna` in the runner account map | Separate short-lived access credential from the person's vault |
 
 On shared accounts, set `SHERIFF_PLAN_MODEL` or `SHERIFF_REVIEW_MODEL` to `claude:claude-opus-5-5+fable`
 to let Opus consult [Fable 5.2](https://code.claude.com/docs/en/advisor) when needed. Use plain
@@ -699,7 +700,7 @@ credits, Sheriff starts the same Opus model without the advisor and says so in t
 This only happens before a model response. No other error triggers this fallback. The next job
 checks advisor availability again. Changing a token alone does not grant access to usage credits.
 
-Not supported yet: Anthropic API keys, OpenAI or Codex.
+Sheriff does not accept Anthropic or OpenAI API keys for these subscription routes.
 
 `gh sheriff models` changes reviewers. `gh sheriff stats` shows the smart model's share of the review work and its
 cost, and exits with an error when the share of tokens without cache reads is above `SHERIFF_SMART_SHARE_LIMIT` (or
