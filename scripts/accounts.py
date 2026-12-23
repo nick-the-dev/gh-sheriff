@@ -5,12 +5,13 @@ import pathlib
 import re
 import subprocess
 import tempfile
+import time
 
 CONFIG = pathlib.Path("/etc/gh-sheriff")
 ITEM = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
 MODEL = re.compile(r"(claude|opencode):[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}")
 ADVISED_OPUS = ("claude", "claude-opus-5-5+fable")
-PROVIDERS = ("claude", "opencode")
+PROVIDERS = ("claude", "opencode", "chatgpt")
 STATE = pathlib.Path("/var/lib/gh-sheriff")
 
 
@@ -43,6 +44,8 @@ def valid_model(stage, value):
         return False
     if value == ":".join(ADVISED_OPUS):
         return stage != "first"
+    if value.startswith("chatgpt:"):
+        return stage == "first" and re.fullmatch(r"chatgpt:gpt-[A-Za-z0-9._-]{1,64}", value)
     return stage == "first" and value == "" or MODEL.fullmatch(value)
 
 
@@ -56,6 +59,12 @@ def validate(data):
         models = row.get("models", {})
         if not isinstance(models, dict) or any(not valid_model(stage, value) for stage, value in models.items()):
             raise Paused("invalid personal model for user " + user + ". Use provider:model")
+        if "temporary_first" in row:
+            temp = row["temporary_first"]
+            if (not isinstance(temp, dict) or set(temp) != {"model", "until"} or type(temp["until"]) is not int
+                    or temp["until"] <= 0 or not temp["model"] or not valid_model("first", temp["model"])
+                    or temp["model"].split(":")[0] not in row):
+                raise Paused("invalid temporary first reviewer for user " + user)
         for provider in PROVIDERS:
             if provider not in row:
                 continue
@@ -141,10 +150,20 @@ def run_cli(args):
     print("Repository " + args.repo_id + " has " + str(len(data)) + " accounts. References only, no vault or provider calls.")
     for user, row in sorted(data.items()):
         providers = ",".join(p for p in PROVIDERS if row.get(p)) or "none"
-        models = row.get("models", {})
+        models = review_models(row)
         choices = " ".join(stage + "=" + (models.get(stage, "default") or "off") for stage in ("plan", "first", "final"))
+        if "temporary_first" in row:
+            choices += " temporary-first-until=" + str(row["temporary_first"]["until"])
         print(user, "providers=" + providers, "auto-plan=" + ("on" if row.get("auto_plan") is True else "off"), choices)
     return 0
+
+
+def review_models(row):
+    models = row.get("models", {})
+    temp = row.get("temporary_first")
+    if temp and time.time() < temp["until"]:
+        return dict(models, first=temp["model"])
+    return models
 
 
 def model(binding, stage, default):
@@ -197,8 +216,9 @@ def resolve(issue, pr=0, head="", pr_author=None):
         raise Paused("the issue author has not enabled automatic planning")
     binding = {"repository": repository(), "issue": issue["number"], "payer": payer,
                "acceptance": (accepted or sponsor or {}).get("id", 0)}
-    if account.get("models"):
-        binding["models"] = account["models"]
+    models = review_models(account) if pr else account.get("models")
+    if models:
+        binding["models"] = models
     return binding
 
 
@@ -268,6 +288,21 @@ def reserve_call(binding, operation, spec):
         raise Paused("personal usage directory unavailable") from None
 
 
+def chatgpt_auth(key):
+    """Only pass short-lived access to OpenCode. The login that refreshes it stays outside CI."""
+    try:
+        token = json.loads(key)
+        if (not isinstance(token, dict) or set(token) != {"access", "accountId", "expires"}
+                or not all(isinstance(token[k], str) and token[k] for k in ("access", "accountId"))
+                or type(token["expires"]) is not int):
+            raise ValueError
+    except ValueError:
+        raise Paused("invalid ChatGPT access credential") from None
+    if token["expires"] <= (time.time() + 1800) * 1000:
+        raise Paused("renew the ChatGPT access credential before review")
+    return json.dumps({"openai": dict(token, type="oauth", refresh="")})
+
+
 def runner(reviewers, binding, check, operation):
     if not enabled():
         if binding is not None:
@@ -280,15 +315,22 @@ def runner(reviewers, binding, check, operation):
         if check() != binding:
             raise Paused("personal authorization changed since reservation")
         provider = spec[0]
+        call = operation()
+        if provider == "chatgpt" and (not call.startswith("review-") or not call.endswith("-first")
+                                      or model(binding, "first", None) != spec):
+            raise Paused("ChatGPT requires a personal first review")
         key = credential(binding, provider)
         env = {name: os.environ[name] for name in ("PATH", "LANG", "RUNNER_TEMP") if name in os.environ}
-        env[reviewers.SECRETS[provider]] = key
+        if provider == "chatgpt":
+            env["OPENCODE_AUTH_CONTENT"] = chatgpt_auth(key)
+        else:
+            env[reviewers.SECRETS[provider]] = key
         # Do not let either CLI discover ambient logins, GitHub or the vault session.
         with tempfile.TemporaryDirectory(prefix="sheriff-home-") as home:
             env["HOME"] = home
             if check() != binding:
                 raise Paused("personal authorization changed during credential lookup")
-            reserve_call(binding, operation(), spec)
+            reserve_call(binding, call, spec)
             try:
                 result = reviewers.run(spec, prompt, workdir, environ=env, **options)
             except reviewers.EmptyResult as exc:

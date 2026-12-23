@@ -138,6 +138,32 @@ collection and the project collections they need. Sheriff still requires separat
    Use `gh sheriff doctor` for workflow checks. It cannot inspect the runner's local files or vault. Remove repository provider secrets from the review
    environment after cutover to prevent accidental reuse if the switch is later removed.
 
+### Temporary first reviews and ChatGPT
+
+From v1.21, you can temporarily change one person's first reviewer. Keep their usual
+`models.first` and add a sibling field to their account in the runner map. For example,
+the following fields select GPT-6 Luna until 1 January 2027 at 00:00 UTC.
+
+```json
+{
+  "chatgpt": "<item UUID>",
+  "temporary_first": {"model": "chatgpt:gpt-6-luna", "until": 1798761600}
+}
+```
+
+`until` is an exclusive Unix timestamp in seconds. At that instant new reviews use the usual
+first reviewer again, even if the runner has stayed online. Plans and final models stay the same.
+If the change occurs between reservation and a call, the authorization check pauses the review.
+Confirm the current account and receipts before dispatching it again.
+
+For ongoing use, enroll with `--chatgpt-item "$ITEM_ID" --first-pass chatgpt:gpt-6-luna`.
+ChatGPT is available only for a personal first pass. The [OpenCode ChatGPT provider](https://opencode.ai/docs/providers/#chatgpt)
+uses the person's ChatGPT allowance. Keep its vault item separate from the OpenCode Go key.
+The item's password is compact JSON containing only `access` (the access token), `accountId`
+(the ChatGPT account ID) and `expires` (Unix milliseconds). The login host must renew it before
+it has 30 minutes remaining. Keep refresh credentials off runners. A missing, malformed or
+near-expiry item stops the call before Sheriff writes a receipt.
+
 ## How ownership changes
 
 Post commands as standalone, unedited **issue comments** under a personal GitHub login. The latest valid

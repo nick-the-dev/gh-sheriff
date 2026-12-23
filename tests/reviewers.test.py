@@ -23,6 +23,28 @@ class SpecTests(unittest.TestCase):
 
 
 class OutputTests(unittest.TestCase):
+    def test_chatgpt_uses_only_openai_in_the_read_only_opencode_agent(self):
+        def finish(command, *, env, **kwargs):
+            self.assertEqual(command[command.index("--model") + 1], "openai/gpt-6-luna")
+            self.assertEqual(command[command.index("--agent") + 1], "sheriff-review")
+            self.assertNotIn("fixture", " ".join(command))
+            self.assertEqual(env["OPENCODE_AUTH_CONTENT"], "fixture")
+            self.assertNotIn("OPENCODE_API_KEY", env)
+            self.assertEqual(env["OPENCODE_DISABLE_PROJECT_CONFIG"], "1")
+            config = pathlib.Path(env["OPENCODE_CONFIG"]).read_text()
+            self.assertNotIn("fixture", config)
+            self.assertEqual(json.loads(config), dict(reviewers.opencode_config(), enabled_providers=["openai"]))
+            return mock.Mock(returncode=0, stdout='{"type":"text","part":{"text":"ok"}}\n{"type":"step_finish"}')
+
+        spec = ("chatgpt", "gpt-6-luna")
+        with self.assertRaises(reviewers.ReviewerError):
+            reviewers.parse_spec(":".join(spec))
+        with mock.patch.object(reviewers.subprocess, "run", side_effect=finish):
+            with self.assertRaises(reviewers.ReviewerError):
+                reviewers.run(spec, "prompt", ".", {"OPENCODE_API_KEY": "unused"})
+            result = reviewers.run(spec, "prompt", ".", {"OPENCODE_AUTH_CONTENT": "fixture", "OPENCODE_API_KEY": "unused"})
+            self.assertEqual((result["provider"], result["model"]), spec)
+
     def test_failed_process_cannot_supply_a_result_even_with_valid_output(self):
         outputs = {"claude": json.dumps({"result": "VERDICT: CLEAN"}),
                    "opencode": '\n'.join([json.dumps({"type": "text", "part": {"text": "VERDICT: CLEAN"}}),

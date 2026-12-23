@@ -221,10 +221,11 @@ def opencode_result(raw):
 def run(spec, prompt, workdir, environ=None, turns=MAX_TURNS, web=()):
     provider, model = spec
     environ = dict(os.environ if environ is None else environ)
-    if not (environ.get(SECRETS[provider]) or "").strip():
-        raise ReviewerError("the sheriff environment needs the secret " + SECRETS[provider] + " for the " + provider + " reviewer")
+    secret = "OPENCODE_AUTH_CONTENT" if provider == "chatgpt" else SECRETS[provider]
+    if not (environ.get(secret) or "").strip():
+        raise ReviewerError("the sheriff environment needs the secret " + secret + " for the " + provider + " reviewer")
     keep = {name: value for name, value in environ.items()
-            if name in ("PATH", "HOME", "LANG", "TMPDIR", "RUNNER_TEMP", SECRETS[provider]) or name.startswith("npm_config_")}
+            if name in ("PATH", "HOME", "LANG", "TMPDIR", "RUNNER_TEMP", secret) or name.startswith("npm_config_")}
     with contextlib.ExitStack() as stack:
         if provider == "claude":
             advisor = model == "claude-opus-5-5+fable"
@@ -235,11 +236,15 @@ def run(spec, prompt, workdir, environ=None, turns=MAX_TURNS, web=()):
         else:
             home = pathlib.Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="sheriff-opencode-")))
             config = home / "opencode.json"
-            config.write_text(json.dumps(opencode_config(turns)))
+            options = opencode_config(turns)
+            if provider == "chatgpt":
+                options["enabled_providers"] = ["openai"]
+                keep["OPENCODE_DISABLE_PROJECT_CONFIG"] = "1"
+            config.write_text(json.dumps(options))
             keep.update({"OPENCODE_CONFIG": str(config), "XDG_CONFIG_HOME": str(home / "config"),
                          "XDG_DATA_HOME": str(home / "data"), "XDG_STATE_HOME": str(home / "state"),
                          "XDG_CACHE_HOME": str(home / "cache"), "OPENCODE_DISABLE_AUTOUPDATE": "1"})
-            command = opencode_command(model, prompt)
+            command = opencode_command("openai/" + model if provider == "chatgpt" else model, prompt)
             parse = opencode_result
         def execute(command):
             return subprocess.run(command, cwd=workdir, env=keep, capture_output=True, text=True, errors="replace", check=False)
